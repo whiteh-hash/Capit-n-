@@ -847,7 +847,6 @@
             orderIndependentTranslucency: false,
             useBrowserRecommendedResolution: true,
             contextOptions: {
-              requestWebgl1: true,
               webgl: {
                 alpha: false,
                 antialias: true,
@@ -926,6 +925,77 @@
             emitImageryStatus('Fallback 2D', 'webgl_error', emsg);
             startFallbackCanvas();
           });
+
+          // Silent black-globe watchdog: catches GPUs that render pure black WITHOUT throwing renderError.
+          (function setupBlankGlobeWatchdog() {
+            var initTs = Date.now();
+            var blackHits = 0;
+            var checkDone = false;
+            var nextCheckAt = initTs + 3000;
+            var pixelBuf = new Uint8Array(4);
+
+            function removeListener() {
+              try { viewer.scene.postRender.removeEventListener(onPostRenderSample); } catch (e) {}
+            }
+
+            function onPostRenderSample() {
+              if (checkDone || state.usingFallback || diagStep !== 0 || !state.ready) {
+                if (state.usingFallback || diagStep !== 0) removeListener();
+                return;
+              }
+              var now = Date.now();
+              if (now < nextCheckAt) return;
+              try {
+                var gl = viewer.scene.context && viewer.scene.context._gl;
+                var c = viewer.scene.canvas;
+                if (!gl || !c || c.width < 64 || c.height < 64) return;
+                var cx = Math.floor(c.width / 2);
+                var cy = Math.floor(c.height / 2);
+                var off = Math.max(8, Math.floor(Math.min(c.width, c.height) * 0.12));
+                var pts = [
+                  [cx, cy],
+                  [cx - off, cy],
+                  [cx + off, cy],
+                  [cx, cy - off],
+                  [cx, cy + off]
+                ];
+                var allDark = true;
+                var sampleText = '';
+                for (var i = 0; i < pts.length; i++) {
+                  gl.readPixels(pts[i][0], pts[i][1], 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixelBuf);
+                  var r = pixelBuf[0], g = pixelBuf[1], b = pixelBuf[2];
+                  if (i === 0) sampleText = 'RGB=' + r + ',' + g + ',' + b;
+                  if (r > 14 || g > 18 || b > 28) {
+                    allDark = false;
+                    break;
+                  }
+                }
+                if (!allDark) {
+                  checkDone = true;
+                  removeListener();
+                  return;
+                }
+                blackHits++;
+                if (blackHits === 1) {
+                  emitGlError('WARN', 'Globo negro sin renderError (' + sampleText + '), re-verificando…');
+                  nextCheckAt = now + 1400;
+                  setTimeout(function () { if (!checkDone && !state.usingFallback) requestRenderNow(); }, 1450);
+                } else {
+                  checkDone = true;
+                  removeListener();
+                  emitGlError('ERROR', 'Globo negro persistente sin renderError (' + sampleText + ') → mapa local 2D');
+                  emitImageryStatus('Fallback 2D', 'silent_black_webgl', 'WebGL negro sin error (' + sampleText + ')');
+                  startFallbackCanvas();
+                }
+              } catch (e) {
+                checkDone = true;
+                removeListener();
+              }
+            }
+
+            viewer.scene.postRender.addEventListener(onPostRenderSample);
+            setTimeout(function () { if (!checkDone && !state.usingFallback) requestRenderNow(); }, 3100);
+          })();
 
           entityCollection = new Cesium.CustomDataSource('capitain_entities');
           viewer.dataSources.add(entityCollection);
