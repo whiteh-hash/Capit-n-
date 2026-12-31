@@ -1,0 +1,598 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Capitán Globo 3D CesiumJS</title>
+  <link rel="stylesheet" href="./cesium/Widgets/widgets.css" />
+  <style>
+    html, body, #cesiumContainer, #fallbackCanvas {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #02050b;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    #cesiumContainer {
+      position: fixed;
+      inset: 0;
+    }
+    #fallbackCanvas {
+      position: fixed;
+      inset: 0;
+      display: none;
+    }
+    /* Keep Cesium & Esri attribution visible and required, styled compact and unobtrusive */
+    .cesium-widget-credits {
+      position: fixed !important;
+      top: 10px !important;
+      left: 10px !important;
+      bottom: auto !important;
+      right: auto !important;
+      display: flex !important;
+      align-items: center !important;
+      gap: 5px !important;
+      max-width: 56vw !important;
+      padding: 2px 6px !important;
+      border-radius: 6px !important;
+      background: rgba(2, 6, 14, 0.56) !important;
+      color: rgba(226, 238, 248, 0.78) !important;
+      font-size: 8.5px !important;
+      line-height: 1.2 !important;
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9) !important;
+      z-index: 6 !important;
+      pointer-events: auto !important;
+    }
+    .cesium-credit-logoContainer {
+      display: inline-flex !important;
+      align-items: center !important;
+      margin: 0 !important;
+    }
+    .cesium-credit-logoContainer img {
+      height: 12px !important;
+      width: auto !important;
+      opacity: 0.85 !important;
+      vertical-align: middle !important;
+    }
+    .cesium-credit-textContainer {
+      display: inline-block !important;
+      font-size: 8.5px !important;
+      line-height: 1.15 !important;
+      color: rgba(226, 238, 248, 0.78) !important;
+    }
+    .cesium-credit-textContainer a,
+    .cesium-credit-expand-link {
+      color: rgba(156, 224, 255, 0.88) !important;
+      font-size: 8.5px !important;
+      text-decoration: none !important;
+    }
+    .shader-overlay {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 4;
+      transition: background 260ms ease;
+    }
+    .shader-normal { background: transparent; }
+    .shader-nvg { background: rgba(16, 130, 52, 0.25); mix-blend-mode: screen; }
+    .shader-flir { background: linear-gradient(135deg, rgba(255, 90, 0, 0.18), rgba(145, 0, 220, 0.18)); mix-blend-mode: color-dodge; }
+    .shader-crt {
+      background: repeating-linear-gradient(
+        0deg,
+        rgba(0, 0, 0, 0.13) 0px,
+        rgba(0, 0, 0, 0.13) 1px,
+        transparent 1px,
+        transparent 3px
+      );
+    }
+    .shader-noir { background: rgba(16, 20, 26, 0.22); }
+    body.style-noir #cesiumContainer { filter: grayscale(0.95) contrast(1.16); }
+    body.style-nvg #cesiumContainer { filter: hue-rotate(55deg) saturate(1.75) brightness(0.95); }
+    body.style-flir #cesiumContainer { filter: invert(0.86) hue-rotate(180deg) saturate(2.05) contrast(1.2); }
+    body.style-crt #cesiumContainer { filter: contrast(1.06) saturate(1.1); }
+  </style>
+</head>
+<body class="style-normal">
+  <div id="cesiumContainer"></div>
+  <canvas id="fallbackCanvas"></canvas>
+  <div id="shaderOverlay" class="shader-overlay shader-normal"></div>
+
+  <script>
+    window.CESIUM_BASE_URL = './cesium/';
+  </script>
+  <script src="./cesium/Cesium.js"></script>
+  <script>
+    (function () {
+      'use strict';
+
+      var MIN_ALT_METERS = 500;
+      var MAX_ALT_METERS = 18000000;
+
+      var LAYER_COLORS = {
+        QUAKES: '#ff6b4a',
+        FLIGHTS: '#5ce1ff',
+        SATELLITES: '#b892ff',
+        FIRES: '#ff9f1c',
+        HAZARDS: '#ffd166',
+        LAUNCHES: '#2ee6a6'
+      };
+
+      var state = {
+        lat: 20.0,
+        lon: -15.0,
+        altMeters: 16500000,
+        pitchDeg: -84,
+        style: 'normal',
+        ionToken: '',
+        terrainActive: false,
+        buildingsActive: false,
+        entities: [],
+        highlight: null,
+        userLocation: null,
+        ready: false,
+        usingFallback: false,
+        hasCameraCommand: false
+      };
+
+      var viewer = null;
+      var entityCollection = null;
+      var highlightEntity = null;
+      var highlightOutlineEntity = null;
+      var userLocEntity = null;
+      var osmBuildingsTileset = null;
+      var appliedToken = null;
+      var tokenRequestSeq = 0;
+      var shaderEl = document.getElementById('shaderOverlay');
+      var fallbackCanvas = document.getElementById('fallbackCanvas');
+
+      function notifyBridge(method, payload) {
+        try {
+          if (window.CapitainGlobeBridge && typeof window.CapitainGlobeBridge[method] === 'function') {
+            window.CapitainGlobeBridge[method](typeof payload === 'string' ? payload : JSON.stringify(payload));
+          }
+        } catch (e) {}
+      }
+
+      function safeNum(v, fallback) {
+        var n = Number(v);
+        return Number.isFinite(n) ? n : fallback;
+      }
+
+      function clampAlt(m) {
+        return Math.max(MIN_ALT_METERS, Math.min(MAX_ALT_METERS, safeNum(m, 2500000)));
+      }
+
+      function applyStyle(styleName) {
+        var safe = ['normal', 'nvg', 'flir', 'crt', 'noir'].indexOf(styleName) >= 0 ? styleName : 'normal';
+        state.style = safe;
+        document.body.className = 'style-' + safe;
+        shaderEl.className = 'shader-overlay shader-' + safe;
+      }
+
+      function removeOsmBuildings() {
+        if (viewer && osmBuildingsTileset) {
+          try {
+            viewer.scene.primitives.remove(osmBuildingsTileset);
+          } catch (e) {}
+        }
+        osmBuildingsTileset = null;
+        state.buildingsActive = false;
+      }
+
+      function applyTerrainToken(token) {
+        var clean = String(token || '').trim();
+        state.ionToken = clean;
+        if (!viewer || state.usingFallback || typeof window.Cesium === 'undefined') return;
+        if (appliedToken === clean) return;
+        appliedToken = clean;
+        var reqSeq = ++tokenRequestSeq;
+
+        if (!clean) {
+          removeOsmBuildings();
+          viewer.terrainProvider = new Cesium.EllipsoidTerrainProvider();
+          state.terrainActive = false;
+          notifyBridge('onTerrainStatus', { active: false, buildings: false, reason: 'ellipsoid' });
+          return;
+        }
+
+        try {
+          Cesium.Ion.defaultAccessToken = clean;
+          Cesium.createWorldTerrainAsync({
+            requestVertexNormals: true,
+            requestWaterMask: true
+          }).then(function (terrainProvider) {
+            if (reqSeq !== tokenRequestSeq || !viewer) return;
+            viewer.terrainProvider = terrainProvider;
+            state.terrainActive = true;
+            notifyBridge('onTerrainStatus', { active: true, buildings: state.buildingsActive, reason: 'world_terrain' });
+          }).catch(function (err) {
+            if (reqSeq !== tokenRequestSeq || !viewer) return;
+            try {
+              viewer.terrainProvider = new Cesium.EllipsoidTerrainProvider();
+            } catch (e2) {}
+            state.terrainActive = false;
+            notifyBridge('onTerrainStatus', {
+              active: false,
+              buildings: false,
+              reason: 'token_error',
+              message: String((err && err.message) || err || 'Error al cargar World Terrain')
+            });
+          });
+
+          if (!osmBuildingsTileset && typeof Cesium.createOsmBuildingsAsync === 'function') {
+            Cesium.createOsmBuildingsAsync().then(function (tileset) {
+              if (reqSeq !== tokenRequestSeq || !viewer || state.ionToken !== clean) return;
+              osmBuildingsTileset = viewer.scene.primitives.add(tileset);
+              state.buildingsActive = true;
+              notifyBridge('onTerrainStatus', {
+                active: state.terrainActive,
+                buildings: true,
+                reason: state.terrainActive ? 'world_terrain_and_buildings' : 'buildings_only'
+              });
+            }).catch(function () {
+              // Optional 3D buildings layer failed (e.g., asset disabled on token); terrain & imagery remain active.
+            });
+          }
+        } catch (err) {
+          try {
+            viewer.terrainProvider = new Cesium.EllipsoidTerrainProvider();
+          } catch (e2) {}
+          removeOsmBuildings();
+          state.terrainActive = false;
+          notifyBridge('onTerrainStatus', {
+            active: false,
+            buildings: false,
+            reason: 'token_error',
+            message: String((err && err.message) || err || 'Token Cesium ion inválido')
+          });
+        }
+      }
+
+      function renderHighlightOnCesium(region) {
+        if (!viewer || state.usingFallback || typeof window.Cesium === 'undefined') return;
+        if (highlightEntity) {
+          viewer.entities.remove(highlightEntity);
+          highlightEntity = null;
+        }
+        if (highlightOutlineEntity) {
+          viewer.entities.remove(highlightOutlineEntity);
+          highlightOutlineEntity = null;
+        }
+        if (!region || !Array.isArray(region.polygon) || region.polygon.length < 3) return;
+
+        var flat = [];
+        for (var i = 0; i < region.polygon.length; i++) {
+          var pt = region.polygon[i];
+          var lon = safeNum(pt.lon, NaN);
+          var lat = safeNum(pt.lat, NaN);
+          if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue;
+          flat.push(lon, lat);
+        }
+        if (flat.length < 6) return;
+
+        var accent = Cesium.Color.fromCssColorString(region.color || '#5ce1ff');
+        highlightEntity = viewer.entities.add({
+          name: String(region.name || 'Zona destacada'),
+          polygon: {
+            hierarchy: Cesium.Cartesian3.fromDegreesArray(flat),
+            material: accent.withAlpha(0.14),
+            classificationType: Cesium.ClassificationType.TERRAIN
+          }
+        });
+        highlightOutlineEntity = viewer.entities.add({
+          polyline: {
+            positions: Cesium.Cartesian3.fromDegreesArray(flat),
+            width: 2.8,
+            clampToGround: true,
+            material: new Cesium.PolylineGlowMaterialProperty({
+              glowPower: 0.28,
+              color: accent.withAlpha(0.95)
+            })
+          }
+        });
+      }
+
+      function renderEntitiesOnCesium(items) {
+        if (!viewer || state.usingFallback || !entityCollection || typeof window.Cesium === 'undefined') return;
+        entityCollection.entities.removeAll();
+        var maxItems = Math.min(items.length, 140);
+        for (var i = 0; i < maxItems; i++) {
+          var e = items[i];
+          var lat = safeNum(e.lat, NaN);
+          var lon = safeNum(e.lon, NaN);
+          if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+          var layer = String(e.layer || 'QUAKES').toUpperCase();
+          var color = Cesium.Color.fromCssColorString(LAYER_COLORS[layer] || '#5ce1ff');
+          var altM = layer === 'SATELLITES' ? Math.max(400000, safeNum(e.altKm, 408) * 1000) : Math.max(0, safeNum(e.altKm, 0) * 1000);
+          entityCollection.entities.add({
+            id: String(e.id || ('ent_' + i)),
+            name: String(e.label || ''),
+            position: Cesium.Cartesian3.fromDegrees(lon, lat, altM),
+            point: {
+              pixelSize: layer === 'QUAKES' || layer === 'FIRES' ? 7 : 6,
+              color: color,
+              outlineColor: Cesium.Color.WHITE.withAlpha(0.85),
+              outlineWidth: 1.2,
+              disableDepthTestDistance: Number.POSITIVE_INFINITY
+            },
+            label: {
+              text: String(e.label || ''),
+              font: '600 11px monospace',
+              fillColor: Cesium.Color.fromCssColorString('#eef8ff'),
+              outlineColor: Cesium.Color.fromCssColorString('#02050b'),
+              outlineWidth: 2,
+              style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+              verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+              pixelOffset: new Cesium.Cartesian2(0, -10),
+              distanceDisplayCondition: new Cesium.DistanceDisplayCondition(500, 6500000),
+              disableDepthTestDistance: Number.POSITIVE_INFINITY
+            }
+          });
+        }
+      }
+
+      function renderUserLocationOnCesium(loc) {
+        if (!viewer || state.usingFallback || typeof window.Cesium === 'undefined') return;
+        if (userLocEntity) {
+          viewer.entities.remove(userLocEntity);
+          userLocEntity = null;
+        }
+        if (!loc || !Number.isFinite(Number(loc.lat)) || !Number.isFinite(Number(loc.lon))) return;
+        userLocEntity = viewer.entities.add({
+          id: 'capitain_user_gps',
+          name: 'Tu ubicación',
+          position: Cesium.Cartesian3.fromDegrees(Number(loc.lon), Number(loc.lat), 15),
+          point: {
+            pixelSize: 10,
+            color: Cesium.Color.fromCssColorString('#2ee6a6'),
+            outlineColor: Cesium.Color.WHITE,
+            outlineWidth: 2.2,
+            disableDepthTestDistance: Number.POSITIVE_INFINITY
+          }
+        });
+      }
+
+      function flyCameraCesium(lat, lon, altMeters, pitchDeg, durationSec) {
+        if (!viewer || state.usingFallback || typeof window.Cesium === 'undefined') return;
+        var safeLat = Math.max(-85, Math.min(85, safeNum(lat, 20)));
+        var safeLon = Math.max(-180, Math.min(180, safeNum(lon, -15)));
+        var safeRange = clampAlt(altMeters);
+        var pitchVal = safeNum(pitchDeg, -62);
+        var pitchRad = Cesium.Math.toRadians(Math.max(-89, Math.min(-18, pitchVal <= 0 ? pitchVal : -pitchVal)));
+        var headingRad = Cesium.Math.toRadians(0);
+        var targetCenter = Cesium.Cartesian3.fromDegrees(safeLon, safeLat, 0);
+        var boundingSphere = new Cesium.BoundingSphere(targetCenter, 0);
+        viewer.camera.flyToBoundingSphere(boundingSphere, {
+          offset: new Cesium.HeadingPitchRange(headingRad, pitchRad, safeRange),
+          duration: safeNum(durationSec, 1.8),
+          easingFunction: Cesium.EasingFunction.CUBIC_IN_OUT
+        });
+      }
+
+      function initCesium() {
+        if (typeof window.Cesium === 'undefined') {
+          startFallbackCanvas();
+          return;
+        }
+        try {
+          var imageryProvider = new Cesium.UrlTemplateImageryProvider({
+            url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+            maximumLevel: 19,
+            credit: new Cesium.Credit('Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community')
+          });
+
+          viewer = new Cesium.Viewer('cesiumContainer', {
+            baseLayer: new Cesium.ImageryLayer(imageryProvider),
+            terrainProvider: new Cesium.EllipsoidTerrainProvider(),
+            animation: false,
+            baseLayerPicker: false,
+            fullscreenButton: false,
+            geocoder: false,
+            homeButton: false,
+            infoBox: false,
+            sceneModePicker: false,
+            selectionIndicator: false,
+            timeline: false,
+            navigationHelpButton: false,
+            shouldAnimate: true,
+            requestRenderMode: false
+          });
+
+          // Allow zooming down to 500 m cleanly over terrain or ellipsoid.
+          var ctrl = viewer.scene.screenSpaceCameraController;
+          ctrl.minimumZoomDistance = MIN_ALT_METERS;
+          ctrl.maximumZoomDistance = MAX_ALT_METERS;
+          viewer.scene.globe.enableLighting = false;
+          viewer.scene.globe.depthTestAgainstTerrain = false;
+          viewer.scene.globe.maximumScreenSpaceError = 1.5;
+          viewer.scene.skyAtmosphere.show = true;
+          viewer.scene.backgroundColor = Cesium.Color.fromCssColorString('#02050b');
+
+          entityCollection = new Cesium.CustomDataSource('capitain_entities');
+          viewer.dataSources.add(entityCollection);
+
+          var handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+          handler.setInputAction(function (click) {
+            var picked = viewer.scene.pick(click.position);
+            if (Cesium.defined(picked) && picked.id && picked.id.id && picked.id.id !== 'capitain_user_gps') {
+              notifyBridge('onEntitySelected', { id: String(picked.id.id) });
+            }
+          }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+
+          if (state.ionToken) {
+            applyTerrainToken(state.ionToken);
+          }
+
+          state.ready = true;
+          notifyBridge('onGlobeReady', { engine: 'cesiumjs', minAltMeters: MIN_ALT_METERS });
+
+          // Avoid a redundant animated double-flight when Kotlin dispatches focusCamera immediately on ready.
+          if (state.hasCameraCommand) {
+            flyCameraCesium(state.lat, state.lon, state.altMeters, state.pitchDeg, 1.0);
+          } else {
+            flyCameraCesium(state.lat, state.lon, state.altMeters, state.pitchDeg, 0.0);
+          }
+          renderEntitiesOnCesium(state.entities);
+          renderHighlightOnCesium(state.highlight);
+          renderUserLocationOnCesium(state.userLocation);
+        } catch (err) {
+          startFallbackCanvas();
+        }
+      }
+
+      // Offline-safe orthographic fallback globe with country highlight.
+      function startFallbackCanvas() {
+        state.usingFallback = true;
+        document.getElementById('cesiumContainer').style.display = 'none';
+        fallbackCanvas.style.display = 'block';
+        var ctx = fallbackCanvas.getContext('2d');
+        var curLat = state.lat;
+        var curLon = state.lon;
+
+        function project(latDeg, lonDeg, cx, cy, r, cLat, cLon) {
+          var phi = latDeg * Math.PI / 180;
+          var lam = lonDeg * Math.PI / 180;
+          var phi0 = cLat * Math.PI / 180;
+          var lam0 = cLon * Math.PI / 180;
+          var cosC = Math.sin(phi0) * Math.sin(phi) + Math.cos(phi0) * Math.cos(phi) * Math.cos(lam - lam0);
+          if (cosC < 0) return null;
+          return {
+            x: cx + r * Math.cos(phi) * Math.sin(lam - lam0),
+            y: cy - r * (Math.cos(phi0) * Math.sin(phi) - Math.sin(phi0) * Math.cos(phi) * Math.cos(lam - lam0))
+          };
+        }
+
+        function draw() {
+          curLat += (state.lat - curLat) * 0.08;
+          curLon += (state.lon - curLon) * 0.08;
+          var w = fallbackCanvas.width = window.innerWidth;
+          var h = fallbackCanvas.height = window.innerHeight;
+          ctx.clearRect(0, 0, w, h);
+          var cx = w / 2;
+          var cy = h / 2;
+          var altFactor = Math.max(0.75, Math.min(2.2, 4200000 / Math.max(400000, state.altMeters)));
+          var r = Math.min(w, h) * 0.34 * altFactor;
+
+          var glow = ctx.createRadialGradient(cx, cy, r * 0.72, cx, cy, r * 1.24);
+          glow.addColorStop(0, 'rgba(30, 130, 210, 0.25)');
+          glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          ctx.fillStyle = glow;
+          ctx.beginPath();
+          ctx.arc(cx, cy, r * 1.24, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = 'rgba(6, 16, 32, 0.96)';
+          ctx.strokeStyle = 'rgba(92, 225, 255, 0.42)';
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.arc(cx, cy, r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+
+          ctx.strokeStyle = 'rgba(92, 225, 255, 0.14)';
+          ctx.lineWidth = 0.8;
+          for (var lat = -60; lat <= 60; lat += 30) {
+            ctx.beginPath();
+            var started = false;
+            for (var lon = -180; lon <= 180; lon += 10) {
+              var p = project(lat, lon, cx, cy, r, curLat, curLon);
+              if (p) { if (!started) { ctx.moveTo(p.x, p.y); started = true; } else { ctx.lineTo(p.x, p.y); } }
+              else { started = false; }
+            }
+            ctx.stroke();
+          }
+          for (var mer = -180; mer < 180; mer += 30) {
+            ctx.beginPath();
+            var ms = false;
+            for (var mlat = -85; mlat <= 85; mlat += 8) {
+              var mp = project(mlat, mer, cx, cy, r, curLat, curLon);
+              if (mp) { if (!ms) { ctx.moveTo(mp.x, mp.y); ms = true; } else { ctx.lineTo(mp.x, mp.y); } }
+              else { ms = false; }
+            }
+            ctx.stroke();
+          }
+
+          if (state.highlight && Array.isArray(state.highlight.polygon) && state.highlight.polygon.length >= 3) {
+            ctx.beginPath();
+            var hs = false;
+            for (var k = 0; k < state.highlight.polygon.length; k++) {
+              var hp = project(safeNum(state.highlight.polygon[k].lat, 0), safeNum(state.highlight.polygon[k].lon, 0), cx, cy, r, curLat, curLon);
+              if (hp) { if (!hs) { ctx.moveTo(hp.x, hp.y); hs = true; } else { ctx.lineTo(hp.x, hp.y); } }
+            }
+            if (hs) {
+              ctx.closePath();
+              ctx.fillStyle = 'rgba(92, 225, 255, 0.22)';
+              ctx.strokeStyle = '#5ce1ff';
+              ctx.lineWidth = 2.0;
+              ctx.fill();
+              ctx.stroke();
+            }
+          }
+
+          for (var i = 0; i < state.entities.length; i++) {
+            var e = state.entities[i];
+            var ep = project(safeNum(e.lat, 0), safeNum(e.lon, 0), cx, cy, r, curLat, curLon);
+            if (!ep) continue;
+            ctx.fillStyle = LAYER_COLORS[String(e.layer || '').toUpperCase()] || '#5ce1ff';
+            ctx.beginPath();
+            ctx.arc(ep.x, ep.y, 3.2, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          if (state.userLocation) {
+            var up = project(safeNum(state.userLocation.lat, 0), safeNum(state.userLocation.lon, 0), cx, cy, r, curLat, curLon);
+            if (up) {
+              ctx.fillStyle = '#2ee6a6';
+              ctx.beginPath();
+              ctx.arc(up.x, up.y, 4.8, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          }
+
+          requestAnimationFrame(draw);
+        }
+
+        state.ready = true;
+        notifyBridge('onGlobeReady', { engine: 'offline-canvas', minAltMeters: MIN_ALT_METERS });
+        draw();
+      }
+
+      window.CapitainGlobe = {
+        setIonToken: function (token) {
+          applyTerrainToken(token);
+        },
+        focusCamera: function (lat, lon, altMeters, pitchDeg, styleName, durationSec) {
+          state.hasCameraCommand = true;
+          state.lat = Math.max(-85, Math.min(85, safeNum(lat, 20)));
+          state.lon = Math.max(-180, Math.min(180, safeNum(lon, -15)));
+          state.altMeters = clampAlt(altMeters);
+          state.pitchDeg = safeNum(pitchDeg, -62);
+          if (styleName) applyStyle(String(styleName));
+          flyCameraCesium(state.lat, state.lon, state.altMeters, state.pitchDeg, durationSec || 1.7);
+        },
+        highlightRegion: function (regionObj) {
+          state.highlight = regionObj || null;
+          renderHighlightOnCesium(state.highlight);
+        },
+        setEntities: function (entitiesArray) {
+          state.entities = Array.isArray(entitiesArray) ? entitiesArray : [];
+          renderEntitiesOnCesium(state.entities);
+        },
+        setUserLocation: function (lat, lon) {
+          var la = safeNum(lat, NaN);
+          var lo = safeNum(lon, NaN);
+          state.userLocation = (Number.isFinite(la) && Number.isFinite(lo)) ? { lat: la, lon: lo } : null;
+          renderUserLocationOnCesium(state.userLocation);
+        },
+        setStyle: function (styleName) {
+          applyStyle(String(styleName || 'normal'));
+        }
+      };
+
+      initCesium();
+    })();
+  </script>
+</body>
+</html>
