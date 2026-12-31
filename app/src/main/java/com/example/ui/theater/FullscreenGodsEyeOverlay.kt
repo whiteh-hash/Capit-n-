@@ -101,7 +101,14 @@ fun FullscreenGodsEyeOverlay(
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
     cesiumIonToken: String = "",
-    userLocation: Pair<Double, Double>? = null
+    userLocation: Pair<Double, Double>? = null,
+    isSpeaking: Boolean = false,
+    onSelectEntityById: (String) -> Unit = {},
+    onDismissEntity: () -> Unit = {},
+    onEnterCockpit: (com.example.godseye.GodsEyeEntity) -> Unit = {},
+    onFollowSatellite: (com.example.godseye.GodsEyeEntity) -> Unit = {},
+    onShowFlightsTraffic: () -> Unit = {},
+    onExitSpecialMode: () -> Unit = {}
 ) {
     var zoneLockPulse by remember { mutableStateOf(false) }
 
@@ -158,6 +165,17 @@ fun FullscreenGodsEyeOverlay(
             .background(ObsidianVoid)
             .testTag("fullscreen_godseye_theater")
     ) {
+        val inCockpit = godsEye.cameraMode == com.example.godseye.GodsEyeCameraMode.COCKPIT && godsEye.trackedEntity != null
+        val inOrbit = godsEye.cameraMode == com.example.godseye.GodsEyeCameraMode.FOLLOW_SATELLITE && godsEye.trackedEntity != null
+        val inFlights = godsEye.cameraMode == com.example.godseye.GodsEyeCameraMode.FLIGHTS_TRAFFIC
+        val liveFlightsCount = remember(godsEye.entities) {
+            godsEye.entities.count { it.layer == com.example.godseye.GodsEyeLayer.FLIGHTS }
+        }
+        val liveIssOrSat = remember(godsEye.entities) {
+            val sats = godsEye.entities.filter { it.layer == com.example.godseye.GodsEyeLayer.SATELLITES }
+            sats.firstOrNull { it.id == "cel_25544" || it.label.uppercase().contains("ISS") } ?: sats.firstOrNull()
+        }
+
         // 1. Live full-bleed centered God's Eye globe with external bottom HUD hidden.
         GodsEyeStage16x9(
             state = godsEye,
@@ -166,6 +184,9 @@ fun FullscreenGodsEyeOverlay(
             fullBleed = true,
             cesiumIonToken = cesiumIonToken,
             userLocation = userLocation,
+            headline = headlineText,
+            isSpeaking = isSpeaking || session.isPlaying,
+            onEntitySelected = onSelectEntityById,
             modifier = Modifier.fillMaxSize()
         )
 
@@ -178,21 +199,121 @@ fun FullscreenGodsEyeOverlay(
                         colorStops = arrayOf(
                             0.0f to Color.Transparent,
                             0.68f to Color.Transparent,
-                            1.0f to ObsidianVoid.copy(alpha = 0.56f)
+                            1.0f to ObsidianVoid.copy(alpha = if (inCockpit) 0.34f else 0.56f)
                         )
                     )
                 )
         )
 
-        // 3. Subtle centered targeting reticle (non-interactive, responds smoothly to zoom).
-        CenteredTargetingReticle(
-            accentColor = accentColor,
-            radiusFraction = reticleRadiusFraction,
-            pulsing = zoneLockPulse,
-            modifier = Modifier
-                .fillMaxSize()
-                .testTag("godseye_target_reticle")
-        )
+        // 3. Subtle centered targeting reticle (only in country/flights views; Cockpit has its own real HUD).
+        if (!inCockpit && !inOrbit) {
+            CenteredTargetingReticle(
+                accentColor = accentColor,
+                radiusFraction = reticleRadiusFraction,
+                pulsing = zoneLockPulse,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("godseye_target_reticle")
+            )
+        }
+
+        // 3b. Real Cockpit HUD driven by live ADS-B / OpenSky telemetry.
+        if (inCockpit) {
+            CockpitHudOverlay(
+                aircraft = godsEye.trackedEntity!!,
+                onExit = onExitSpecialMode,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        // 3c. Top-left real news headlines ticker (only real SOURCE panels; zero fake headlines).
+        if (godsEye.cameraMode == com.example.godseye.GodsEyeCameraMode.COUNTRY_ORBIT) {
+            RealNewsHeadlinesTicker(
+                panels = session.panels,
+                activeIndex = session.activeIndex,
+                onSelectIndex = onSelectIndex,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .displayCutoutPadding()
+                    .padding(start = 10.dp, top = 122.dp)
+            )
+        }
+
+        // 3d. Compact live mode switcher pills (shown only when real telemetry exists for that layer).
+        if (!inCockpit && (liveFlightsCount > 0 || liveIssOrSat != null || inFlights)) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .displayCutoutPadding()
+                    .padding(end = 12.dp, top = 62.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (liveFlightsCount > 0) {
+                    Surface(
+                        onClick = { if (inFlights) onExitSpecialMode() else onShowFlightsTraffic() },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (inFlights) Color(0xCC0D2E28) else ObsidianVoid.copy(alpha = 0.66f),
+                        border = BorderStroke(0.8.dp, Color(0xFF64F0C8).copy(alpha = if (inFlights) 0.9f else 0.45f)),
+                        modifier = Modifier.testTag("godseye_flights_pill")
+                    ) {
+                        Text(
+                            text = if (inFlights) "Salir vuelos" else "$liveFlightsCount vuelos",
+                            color = Color(0xFF64F0C8),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+                if (liveIssOrSat != null && !inOrbit) {
+                    Surface(
+                        onClick = { onFollowSatellite(liveIssOrSat) },
+                        shape = RoundedCornerShape(14.dp),
+                        color = ObsidianVoid.copy(alpha = 0.66f),
+                        border = BorderStroke(0.8.dp, Color(0xFF5CE1FF).copy(alpha = 0.55f)),
+                        modifier = Modifier.testTag("godseye_iss_pill")
+                    ) {
+                        Text(
+                            text = liveIssOrSat.label.take(10),
+                            color = Color(0xFF5CE1FF),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3e. Tapped real spatial entity card (shows Cabina / Seguir órbita actions).
+        val tappedEntity = godsEye.selectedEntity
+        if (tappedEntity != null && !inCockpit && !inOrbit) {
+            SelectedSpatialEntityCard(
+                entity = tappedEntity,
+                onEnterCockpit = onEnterCockpit,
+                onFollowSatellite = onFollowSatellite,
+                onDismiss = onDismissEntity,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .displayCutoutPadding()
+                    .padding(bottom = 148.dp, start = 16.dp, end = 16.dp)
+            )
+        }
+
+        // 3f. Real orbital telemetry strip when following the ISS / CelesTrak satellite.
+        if (inOrbit) {
+            OrbitalTelemetryBar(
+                satellite = godsEye.trackedEntity!!,
+                onExit = onExitSpecialMode,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .displayCutoutPadding()
+                    .padding(start = 14.dp, end = 14.dp, bottom = 104.dp)
+            )
+        }
 
         // 4. Ultra-minimal top-right status badge + single close button.
         Row(
@@ -258,6 +379,7 @@ fun FullscreenGodsEyeOverlay(
                 blurRadius = 10f
             )
         }
+        if (!inCockpit && !inOrbit) {
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -358,6 +480,7 @@ fun FullscreenGodsEyeOverlay(
                     }
                 }
             }
+        }
         }
     }
 }

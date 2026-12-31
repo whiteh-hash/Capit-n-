@@ -369,9 +369,11 @@ class GodsEyeDataEngine(cacheDir: File? = null) {
             val fLon = row.optDouble(5, Double.NaN)
             val fLat = row.optDouble(6, Double.NaN)
             val baroAltM = row.optDouble(7, 0.0)
-            val velMs = row.optDouble(9, 0.0)
+            val velMs = row.optDouble(9, Double.NaN)
+            val trackDeg = row.optDouble(10, Double.NaN)
             if (fLat.isNaN() || fLon.isNaN()) continue
-            val kts = (velMs * 1.94384).toInt()
+            val ktsDouble = if (velMs.isFinite()) velMs * 1.94384 else null
+            val kts = ktsDouble?.toInt() ?: 0
             list += GodsEyeEntity(
                 id = "osky_${row.optString(0)}_$i",
                 layer = GodsEyeLayer.FLIGHTS,
@@ -382,7 +384,9 @@ class GodsEyeDataEngine(cacheDir: File? = null) {
                 altitudeKm = baroAltM / 1000.0,
                 sourceName = "OpenSky",
                 sourceUrl = "https://opensky-network.org",
-                magnitudeOrSpeed = "${(baroAltM / 1000.0).let { "%.1f".format(java.util.Locale.US, it) }} km · $kts kt"
+                magnitudeOrSpeed = "${(baroAltM / 1000.0).let { "%.1f".format(java.util.Locale.US, it) }} km · $kts kt",
+                headingDeg = trackDeg.takeIf { it.isFinite() },
+                speedKts = ktsDouble
             )
         }
         return list to "${list.size} vuelos vía OpenSky"
@@ -399,9 +403,11 @@ class GodsEyeDataEngine(cacheDir: File? = null) {
             if (lat.isNaN() || lon.isNaN()) continue
             val flight = obj.optString("flight").trim().ifBlank { obj.optString("hex").uppercase() }
             val altFt = obj.optDouble("alt_baro", Double.NaN)
-            val gsKt = obj.optDouble("gs", 0.0)
+            val gsKt = obj.optDouble("gs", Double.NaN)
+            val trackDeg = obj.optDouble("track", Double.NaN)
             val desc = obj.optString("desc").trim().ifBlank { obj.optString("t").trim() }
             val altKm = if (altFt.isNaN()) 0.0 else altFt * 0.0003048
+            val safeGs = gsKt.takeIf { it.isFinite() }
             out += GodsEyeEntity(
                 id = "adsb_${obj.optString("hex")}_$i",
                 layer = GodsEyeLayer.FLIGHTS,
@@ -412,7 +418,9 @@ class GodsEyeDataEngine(cacheDir: File? = null) {
                 altitudeKm = altKm,
                 sourceName = "adsb.lol",
                 sourceUrl = "https://adsb.lol",
-                magnitudeOrSpeed = if (altFt.isNaN()) "${gsKt.toInt()} kt" else "${altFt.toInt()} ft · ${gsKt.toInt()} kt"
+                magnitudeOrSpeed = if (altFt.isNaN()) "${safeGs?.toInt() ?: 0} kt" else "${altFt.toInt()} ft · ${safeGs?.toInt() ?: 0} kt",
+                headingDeg = trackDeg.takeIf { it.isFinite() },
+                speedKts = safeGs
             )
         }
         return out
@@ -446,19 +454,28 @@ class GodsEyeDataEngine(cacheDir: File? = null) {
                 continue
             }
 
-            val pos = Sgp4Propagator.propagateAt(
-                GpElements(
-                    epochIso = epoch,
-                    meanMotionRevPerDay = meanMotion,
-                    eccentricity = ecc,
-                    inclinationDeg = incDeg,
-                    raanDeg = raanDeg,
-                    argPericenterDeg = argPericenterDeg,
-                    meanAnomalyDeg = meanAnom,
-                    bstar = bstar
-                ),
-                nowMs
-            ) ?: continue
+            val gp = GpElements(
+                epochIso = epoch,
+                meanMotionRevPerDay = meanMotion,
+                eccentricity = ecc,
+                inclinationDeg = incDeg,
+                raanDeg = raanDeg,
+                argPericenterDeg = argPericenterDeg,
+                meanAnomalyDeg = meanAnom,
+                bstar = bstar
+            )
+            val pos = Sgp4Propagator.propagateAt(gp, nowMs) ?: continue
+            val posNext = Sgp4Propagator.propagateAt(gp, nowMs + 10_000L)
+            val bearing = posNext?.let {
+                Sgp4Propagator.computeBearingDeg(pos.latDeg, pos.lonDeg, it.latDeg, it.lonDeg)
+            }
+            val isIssOrLead = norad == "25544" || name.uppercase().contains("ISS") || out.size < 3
+            val trackPoints = if (isIssOrLead) {
+                Sgp4Propagator.computeGroundTrack(gp, nowMs, halfSpanMinutes = 47, stepMinutes = 2)
+                    .map { OrbitPoint(it.latDeg, it.lonDeg, it.altitudeKm) }
+            } else {
+                emptyList()
+            }
 
             out += GodsEyeEntity(
                 id = "cel_$norad",
@@ -470,7 +487,11 @@ class GodsEyeDataEngine(cacheDir: File? = null) {
                 altitudeKm = pos.altitudeKm,
                 sourceName = "CelesTrak",
                 sourceUrl = "https://celestrak.org/NORAD/elements/gp.php?CATNR=$norad&FORMAT=TLE",
-                magnitudeOrSpeed = "${"%.0f".format(java.util.Locale.US, pos.altitudeKm)} km · ${"%.1f".format(java.util.Locale.US, incDeg)}°"
+                magnitudeOrSpeed = "${"%.0f".format(java.util.Locale.US, pos.altitudeKm)} km · ${"%.1f".format(java.util.Locale.US, incDeg)}°",
+                timestampMs = nowMs,
+                headingDeg = bearing,
+                velocityKmPerSec = pos.speedKmPerSec,
+                orbitTrack = trackPoints
             )
         }
         return if (out.isEmpty()) {
@@ -636,6 +657,18 @@ class GodsEyeDataEngine(cacheDir: File? = null) {
                     .put("url", e.sourceUrl)
                     .put("mag", e.magnitudeOrSpeed)
                     .put("ts", e.timestampMs)
+                    .apply {
+                        e.headingDeg?.let { put("hdg", it) }
+                        e.speedKts?.let { put("kts", it) }
+                        e.velocityKmPerSec?.let { put("vel_kms", it) }
+                        if (e.orbitTrack.isNotEmpty()) {
+                            val trackArr = JSONArray()
+                            e.orbitTrack.forEach { pt ->
+                                trackArr.put(JSONArray().put(pt.lat).put(pt.lon).put(pt.altitudeKm))
+                            }
+                            put("track", trackArr)
+                        }
+                    }
             )
         }
         return JSONObject()
@@ -651,6 +684,19 @@ class GodsEyeDataEngine(cacheDir: File? = null) {
         val list = ArrayList<GodsEyeEntity>(arr.length())
         for (i in 0 until arr.length()) {
             val e = arr.optJSONObject(i) ?: continue
+            val trackArr = e.optJSONArray("track")
+            val orbitTrack = if (trackArr != null) {
+                buildList {
+                    for (t in 0 until trackArr.length()) {
+                        val row = trackArr.optJSONArray(t) ?: continue
+                        if (row.length() >= 3) {
+                            add(OrbitPoint(row.optDouble(0), row.optDouble(1), row.optDouble(2)))
+                        }
+                    }
+                }
+            } else {
+                emptyList()
+            }
             list += GodsEyeEntity(
                 id = e.optString("id"),
                 layer = layer,
@@ -662,7 +708,11 @@ class GodsEyeDataEngine(cacheDir: File? = null) {
                 sourceName = e.optString("src"),
                 sourceUrl = e.optString("url"),
                 magnitudeOrSpeed = e.optString("mag"),
-                timestampMs = e.optLong("ts", 0L)
+                timestampMs = e.optLong("ts", 0L),
+                headingDeg = if (e.has("hdg")) e.optDouble("hdg").takeIf { it.isFinite() } else null,
+                speedKts = if (e.has("kts")) e.optDouble("kts").takeIf { it.isFinite() } else null,
+                velocityKmPerSec = if (e.has("vel_kms")) e.optDouble("vel_kms").takeIf { it.isFinite() } else null,
+                orbitTrack = orbitTrack
             )
         }
         return CachedFeed(

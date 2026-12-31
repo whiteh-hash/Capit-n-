@@ -127,7 +127,13 @@ fun ReportTheaterScreen(
     onGodsEyeRefresh: () -> Unit = {},
     onGodsEyeAnalyzeInUbuntu: ((GodsEyeEntity) -> Unit)? = null,
     cesiumIonToken: String = "",
-    userLocation: Pair<Double, Double>? = null
+    userLocation: Pair<Double, Double>? = null,
+    isSpeaking: Boolean = false,
+    onGodsEyeSelectEntityById: (String) -> Unit = {},
+    onGodsEyeEnterCockpit: (GodsEyeEntity) -> Unit = {},
+    onGodsEyeFollowSatellite: (GodsEyeEntity) -> Unit = {},
+    onGodsEyeShowFlightsTraffic: () -> Unit = {},
+    onGodsEyeExitSpecialMode: () -> Unit = {}
 ) {
     BackHandler(enabled = session != null) {
         onClose()
@@ -158,6 +164,13 @@ fun ReportTheaterScreen(
             onRefresh = onGodsEyeRefresh,
             cesiumIonToken = cesiumIonToken,
             userLocation = userLocation,
+            isSpeaking = isSpeaking || session.isPlaying,
+            onSelectEntityById = onGodsEyeSelectEntityById,
+            onDismissEntity = { onGodsEyeSelectEntity(null) },
+            onEnterCockpit = onGodsEyeEnterCockpit,
+            onFollowSatellite = onGodsEyeFollowSatellite,
+            onShowFlightsTraffic = onGodsEyeShowFlightsTraffic,
+            onExitSpecialMode = onGodsEyeExitSpecialMode,
             modifier = modifier
         )
         return
@@ -219,6 +232,8 @@ fun ReportTheaterScreen(
                         onRefresh = onGodsEyeRefresh,
                         cesiumIonToken = cesiumIonToken,
                         userLocation = userLocation,
+                        headline = session.activePanel?.headline?.ifBlank { session.title } ?: session.title,
+                        isSpeaking = isSpeaking || session.isPlaying,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
@@ -231,6 +246,8 @@ fun ReportTheaterScreen(
                             onRefresh = onGodsEyeRefresh,
                             cesiumIonToken = cesiumIonToken,
                             userLocation = userLocation,
+                            headline = session.activePanel?.headline?.ifBlank { session.title } ?: session.title,
+                            isSpeaking = isSpeaking || session.isPlaying,
                             modifier = Modifier.fillMaxWidth()
                         )
                         Spacer(modifier = Modifier.height(8.dp))

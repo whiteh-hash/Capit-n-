@@ -38,10 +38,25 @@ enum class GodsEyeZoomLevel(
     val altitudeFactor: Double
 ) {
     GLOBAL("Órbita", -84, 1.0),
-    WIDE("Amplia", -68, 1.85),
-    CONTEXT("Contexto", -58, 1.0),
-    DETAIL("Detalle", -48, 0.58)
+    WIDE("Amplia", -56, 1.85),
+    CONTEXT("Contexto", -44, 1.0),
+    DETAIL("Detalle", -38, 0.58)
 }
+
+@Immutable
+enum class GodsEyeCameraMode(val label: String) {
+    COUNTRY_ORBIT("País"),
+    FLIGHTS_TRAFFIC("Vuelos"),
+    COCKPIT("Cabina"),
+    FOLLOW_SATELLITE("Órbita ISS")
+}
+
+@Immutable
+data class OrbitPoint(
+    val lat: Double,
+    val lon: Double,
+    val altitudeKm: Double
+)
 
 @Immutable
 data class GeoRegion(
@@ -69,7 +84,11 @@ data class GodsEyeEntity(
     val sourceName: String,
     val sourceUrl: String = "",
     val magnitudeOrSpeed: String = "",
-    val timestampMs: Long = 0L
+    val timestampMs: Long = 0L,
+    val headingDeg: Double? = null,
+    val speedKts: Double? = null,
+    val velocityKmPerSec: Double? = null,
+    val orbitTrack: List<OrbitPoint> = emptyList()
 )
 
 @Immutable
@@ -105,8 +124,23 @@ data class GodsEyeState(
     val targetRevision: Int = 0,
     val zoomLevel: GodsEyeZoomLevel = GodsEyeZoomLevel.CONTEXT,
     val overrideAltitudeMeters: Long? = null,
-    val showExternalHud: Boolean = false
+    val showExternalHud: Boolean = false,
+    val lockedRegionCode: String? = null,
+    val cameraMode: GodsEyeCameraMode = GodsEyeCameraMode.COUNTRY_ORBIT,
+    val trackedEntityId: String? = null
 ) {
+    val trackedEntity: GodsEyeEntity?
+        get() = trackedEntityId?.let { id -> entities.firstOrNull { it.id == id } } ?: selectedEntity
+
+    val hasRegionLock: Boolean
+        get() = !lockedRegionCode.isNullOrBlank() && lockedRegionCode != "WORLD"
+
+    /** Returns the locked requested country when active, preventing news mentions from jumping the camera. */
+    fun resolveTargetRegion(candidate: GeoRegion?): GeoRegion {
+        if (hasRegionLock) return region
+        return candidate ?: region
+    }
+
     val visibleEntities: List<GodsEyeEntity>
         get() = entities.filter { it.layer in activeLayers }
 

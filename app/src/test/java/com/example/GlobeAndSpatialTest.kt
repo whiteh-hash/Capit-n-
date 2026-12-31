@@ -155,7 +155,8 @@ class GlobeAndSpatialTest {
         assertTrue(geoText.contains("\"FRA\""))
         assertTrue(geoText.contains("\"JPN\""))
         assertTrue(html.contains("./countries.geojson"))
-        assertTrue(html.contains("GeoJsonDataSource"))
+        assertTrue(html.contains("renderGeoJsonHighlightWithGlow"))
+        assertTrue(html.contains("PolylineGlowMaterialProperty"))
         assertTrue("Natural Earth attribution must be included", html.contains("Natural Earth"))
 
         // 6. Country catalog uses Natural Earth GeoJSON instead of hardcoded simplified polygons
@@ -183,5 +184,77 @@ class GlobeAndSpatialTest {
         val lat = GeoCatalog.REGIONS.first { it.code == "LAT" }
         assertTrue(GodsEyeState(active = true, region = eur).highlightPolygon.isEmpty())
         assertTrue(GodsEyeState(active = true, region = lat).highlightPolygon.isEmpty())
+
+        // 9. Cinematic glow, pulsing marker callout card, space fly-in, and speaking orbit hooks exist
+        assertTrue(html.contains("flyFromSpaceToCountry"))
+        assertTrue(html.contains("setCallout"))
+        assertTrue(html.contains("setSpeaking"))
+        assertTrue(html.contains("radarPulse"))
+        assertTrue(html.contains("calloutCard"))
+        assertTrue(html.contains("#ffb84d"))
+
+        // 10. All 4 real live scenes (oriented aircraft, cockpit, SGP4 orbit track, 3D ISS assembly) exist
+        assertTrue(html.contains("setCameraMode"))
+        assertTrue(html.contains("PLANE_ICON_CYAN"))
+        assertTrue(html.contains("renderOrbitTrack"))
+        assertTrue(html.contains("renderProceduralSatellite3D"))
+        assertTrue(html.contains("COCKPIT"))
+        assertTrue(html.contains("FOLLOW_SATELLITE"))
+    }
+
+    @Test
+    fun deterministicRouter_routesCockpitAndIssTrackingToRealHandlers() {
+        val cockpit = com.example.brain.DeterministicRouter.tryMatch("Llévame a la cabina del vuelo AAL123")
+        assertTrue(cockpit is com.example.brain.DeterministicMatch.GodsEyeCockpitRequest)
+        assertEquals("AAL123", (cockpit as com.example.brain.DeterministicMatch.GodsEyeCockpitRequest).callsignQuery)
+
+        val iss = com.example.brain.DeterministicRouter.tryMatch("Sigue la Estación Espacial Internacional")
+        assertTrue(iss is com.example.brain.DeterministicMatch.GodsEyeFollowSatelliteRequest)
+    }
+
+    @Test
+    fun sgp4_computesRealGroundTrackAndBearing() {
+        // Real Vanguard 1 GP elements (NORAD 00005)
+        val gp = com.example.godseye.GpElements(
+            epochIso = "2000-06-28T16:12:41.529504",
+            meanMotionRevPerDay = 10.84843191,
+            eccentricity = 0.1859667,
+            inclinationDeg = 34.2682,
+            raanDeg = 348.7242,
+            argPericenterDeg = 331.7664,
+            meanAnomalyDeg = 19.3264,
+            bstar = -0.11606e-4
+        )
+        val tMs = 962208761_529L
+        val track = com.example.godseye.Sgp4Propagator.computeGroundTrack(gp, tMs, halfSpanMinutes = 20, stepMinutes = 5)
+        assertTrue("Expected real propagated ground-track samples", track.size >= 7)
+        assertTrue(track.all { it.altitudeKm > 500.0 && it.latDeg in -90.0..90.0 && it.lonDeg in -180.0..180.0 })
+
+        val brg = com.example.godseye.Sgp4Propagator.computeBearingDeg(0.0, 0.0, 0.0, 1.0)
+        assertEquals(90.0, brg, 0.1)
+    }
+
+    @Test
+    fun godsEyeState_lockedRegionPreventsJumpingToOtherMentionedCountries() {
+        val dom = GeoCatalog.REGIONS.first { it.code == "DOM" }
+        val usa = GeoCatalog.REGIONS.first { it.code == "USA" }
+        val locked = GodsEyeState(
+            active = true,
+            region = dom,
+            lockedRegionCode = dom.code,
+            zoomLevel = GodsEyeZoomLevel.CONTEXT
+        )
+        assertTrue(locked.hasRegionLock)
+        assertEquals("DOM", locked.resolveTargetRegion(usa).code)
+        assertEquals(-44, locked.zoomLevel.pitchDeg)
+
+        val plan = com.example.godseye.GodsEyeCameraPipeline.buildPlan(
+            region = dom,
+            text = "Noticias mundiales de satélites en órbita",
+            previousRegionCode = dom.code,
+            isCoverIntro = false,
+            lockedRegion = true
+        )
+        assertTrue("Locked country must not jump to GLOBAL orbit on news keywords", plan.isEmpty())
     }
 }

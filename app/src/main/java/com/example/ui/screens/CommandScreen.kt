@@ -158,6 +158,11 @@ fun CommandScreen(
     onGodsEyeToggle3D: () -> Unit = {},
     onGodsEyeRefresh: () -> Unit = {},
     onGodsEyeAnalyzeInUbuntu: ((GodsEyeEntity) -> Unit)? = null,
+    onGodsEyeSelectEntityById: (String) -> Unit = {},
+    onGodsEyeEnterCockpit: (GodsEyeEntity) -> Unit = {},
+    onGodsEyeFollowSatellite: (GodsEyeEntity) -> Unit = {},
+    onGodsEyeShowFlightsTraffic: () -> Unit = {},
+    onGodsEyeExitSpecialMode: () -> Unit = {},
     cesiumIonToken: String = "",
     userLocation: Pair<Double, Double>? = null
 ) {
@@ -312,7 +317,13 @@ fun CommandScreen(
                         onGodsEyeRefresh = onGodsEyeRefresh,
                         onGodsEyeAnalyzeInUbuntu = onGodsEyeAnalyzeInUbuntu,
                         cesiumIonToken = cesiumIonToken,
-                        userLocation = userLocation
+                        userLocation = userLocation,
+                        isSpeaking = uiState.presenceMode == PresenceMode.SPEAKING || (activeReport?.isPlaying == true),
+                        onGodsEyeSelectEntityById = onGodsEyeSelectEntityById,
+                        onGodsEyeEnterCockpit = onGodsEyeEnterCockpit,
+                        onGodsEyeFollowSatellite = onGodsEyeFollowSatellite,
+                        onGodsEyeShowFlightsTraffic = onGodsEyeShowFlightsTraffic,
+                        onGodsEyeExitSpecialMode = onGodsEyeExitSpecialMode
                     )
                 }
 

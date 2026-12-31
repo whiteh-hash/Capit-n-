@@ -32,6 +32,7 @@ import com.example.godseye.GeoRegion
 import com.example.godseye.GodsEyeCameraPipeline
 import com.example.godseye.GodsEyeEntity
 import com.example.godseye.GodsEyeLayer
+import com.example.godseye.GodsEyeCameraMode
 import com.example.godseye.GodsEyeShaderMode
 import com.example.godseye.GodsEyeState
 import com.example.godseye.GodsEyeZoomLevel
@@ -725,6 +726,16 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                     } else {
                         speakReply("No hay un mapa de God's Eye activo ahora mismo para ajustar el zoom.", actor)
                     }
+                    return@launch
+                }
+                is DeterministicMatch.GodsEyeCockpitRequest -> {
+                    voice.clearMediaSilence()
+                    enterGodsEyeCockpitByQuery(localMatch.callsignQuery, actor)
+                    return@launch
+                }
+                is DeterministicMatch.GodsEyeFollowSatelliteRequest -> {
+                    voice.clearMediaSilence()
+                    followGodsEyeSatelliteByQuery(localMatch.nameQuery, actor)
                     return@launch
                 }
                 is DeterministicMatch.MorningBriefRequest -> {
@@ -2402,7 +2413,8 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                 activeTargetLabel = primaryRegion.name,
                 targetRevision = 1,
                 zoomLevel = if (primaryRegion.code == "WORLD") GodsEyeZoomLevel.GLOBAL else GodsEyeZoomLevel.CONTEXT,
-                showExternalHud = false
+                showExternalHud = false,
+                lockedRegionCode = primaryRegion.code.takeIf { it != "WORLD" }
             )
         } else {
             null
@@ -2456,15 +2468,18 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
         }
         val matched = GeoCatalog.findAllRegionsInText(text).firstOrNull()
         val inferredZoom = GeoCatalog.inferZoomLevelFromText(text)
-        val nextRegion = matched ?: existing.region
+        val isLocked = existing.hasRegionLock
+        val nextRegion = existing.resolveTargetRegion(matched)
         val regionChanged = nextRegion.code != existing.region.code || nextRegion.name != existing.activeTargetLabel
+        if (isLocked && inferredZoom == null) return
         if (!forceRunPipeline && !regionChanged && inferredZoom == null) return
 
         val plan = GodsEyeCameraPipeline.buildPlan(
             region = nextRegion,
             text = text,
             previousRegionCode = existing.region.code,
-            isCoverIntro = isCoverIntro
+            isCoverIntro = isCoverIntro,
+            lockedRegion = isLocked
         )
         if (plan.isEmpty()) return
 
@@ -2477,15 +2492,16 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                 if (manualZoomLockedPanelId != null && manualZoomLockedPanelId == latestReport.activePanel?.id) {
                     return@execute
                 }
-                val needsUpdate = latestGodsEye.region.code != nextRegion.code ||
-                    latestGodsEye.activeTargetLabel != nextRegion.name ||
+                val safeTarget = latestGodsEye.resolveTargetRegion(nextRegion)
+                val needsUpdate = latestGodsEye.region.code != safeTarget.code ||
+                    latestGodsEye.activeTargetLabel != safeTarget.name ||
                     latestGodsEye.zoomLevel != step.level
                 if (needsUpdate) {
                     _uiState.value = _uiState.value.copy(
                         activeReport = latestReport.copy(
                             godsEyeState = latestGodsEye.copy(
-                                region = nextRegion,
-                                activeTargetLabel = nextRegion.name,
+                                region = safeTarget,
+                                activeTargetLabel = safeTarget.name,
                                 zoomLevel = step.level,
                                 statusBanner = step.reason,
                                 targetRevision = latestGodsEye.targetRevision + 1
@@ -2568,7 +2584,8 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                     zoomLevel = zoom,
                     overrideAltitudeMeters = clampedAlt,
                     styleUrlName = style,
-                    targetRevision = st.targetRevision + 1
+                    targetRevision = st.targetRevision + 1,
+                    lockedRegionCode = targetRegion.code.takeIf { it != "WORLD" }
                 )
             }
         } else {
@@ -2590,7 +2607,8 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                 zoomLevel = zoom,
                 overrideAltitudeMeters = clampedAlt,
                 targetRevision = 1,
-                showExternalHud = false
+                showExternalHud = false,
+                lockedRegionCode = targetRegion.code.takeIf { it != "WORLD" }
             )
             openGeneratedReport(
                 title = label,
@@ -2648,7 +2666,8 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
             isLoading = true,
             use3DGlobe = true,
             styleUrlName = styleUrlName,
-            statusBanner = "Cargando God's Eye View oficial…"
+            statusBanner = "Cargando God's Eye View oficial…",
+            lockedRegionCode = region.code.takeIf { it != "WORLD" }
         )
         val currentReport = _uiState.value.activeReport ?: return
         _uiState.value = _uiState.value.copy(activeReport = currentReport.copy(godsEyeState = initial))
@@ -2689,7 +2708,8 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
             activeTargetLabel = region.name,
             targetRevision = 1,
             zoomLevel = initialZoom,
-            showExternalHud = false
+            showExternalHud = false,
+            lockedRegionCode = region.code.takeIf { it != "WORLD" }
         )
         openGeneratedReport(
             title = region.name,
@@ -2793,6 +2813,13 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
             } else {
                 current.godsEyeState?.targetRevision ?: liveState.targetRevision
             }
+            val qLow = query.lowercase(java.util.Locale.ROOT)
+            val wantsFlightsTraffic = (qLow.contains("vuelo") || qLow.contains("tráfico aéreo") || qLow.contains("trafico aereo") || qLow.contains("aviones")) &&
+                liveState.entities.any { it.layer == GodsEyeLayer.FLIGHTS }
+            val resolvedMode = when {
+                wantsFlightsTraffic -> GodsEyeCameraMode.FLIGHTS_TRAFFIC
+                else -> current.godsEyeState?.cameraMode ?: GodsEyeCameraMode.COUNTRY_ORBIT
+            }
             _uiState.value = _uiState.value.copy(
                 presenceMode = PresenceMode.IDLE,
                 activeReport = current.copy(
@@ -2805,7 +2832,9 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                         shaderMode = current.godsEyeState?.shaderMode ?: liveState.shaderMode,
                         zoomLevel = current.godsEyeState?.zoomLevel ?: liveState.zoomLevel,
                         showExternalHud = false,
-                        targetRevision = keptRevision
+                        targetRevision = keptRevision,
+                        lockedRegionCode = current.godsEyeState?.lockedRegionCode ?: liveState.lockedRegionCode,
+                        cameraMode = resolvedMode
                     )
                 )
             )
@@ -2849,6 +2878,139 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
 
     fun selectGodsEyeEntity(entity: GodsEyeEntity?) {
         updateCurrentGodsEye { it.copy(selectedEntity = entity) }
+    }
+
+    fun selectGodsEyeEntityById(id: String) {
+        updateCurrentGodsEye { st ->
+            val match = st.entities.firstOrNull { it.id == id }
+            st.copy(selectedEntity = match)
+        }
+    }
+
+    fun enterGodsEyeFlightsTraffic() {
+        val st = currentGodsEyeState() ?: return
+        val nextLayers = st.activeLayers + GodsEyeLayer.FLIGHTS
+        val hasFlights = st.entities.any { it.layer == GodsEyeLayer.FLIGHTS }
+        updateCurrentGodsEye {
+            it.copy(
+                activeLayers = nextLayers,
+                cameraMode = GodsEyeCameraMode.FLIGHTS_TRAFFIC,
+                trackedEntityId = null,
+                selectedEntity = null,
+                statusBanner = "Tráfico aéreo en vivo"
+            )
+        }
+        if (!hasFlights) {
+            refreshGodsEyeLayers(st.region, nextLayers, forceRefresh = false)
+        }
+    }
+
+    fun enterGodsEyeCockpit(entity: GodsEyeEntity) {
+        if (entity.layer != GodsEyeLayer.FLIGHTS) return
+        updateCurrentGodsEye { st ->
+            st.copy(
+                activeLayers = st.activeLayers + GodsEyeLayer.FLIGHTS,
+                cameraMode = GodsEyeCameraMode.COCKPIT,
+                trackedEntityId = entity.id,
+                selectedEntity = entity,
+                statusBanner = "Cabina · ${entity.label}"
+            )
+        }
+    }
+
+    fun followGodsEyeSatellite(entity: GodsEyeEntity) {
+        if (entity.layer != GodsEyeLayer.SATELLITES) return
+        updateCurrentGodsEye { st ->
+            st.copy(
+                activeLayers = st.activeLayers + GodsEyeLayer.SATELLITES,
+                cameraMode = GodsEyeCameraMode.FOLLOW_SATELLITE,
+                trackedEntityId = entity.id,
+                selectedEntity = entity,
+                statusBanner = "Siguiendo ${entity.label} (SGP4)"
+            )
+        }
+    }
+
+    fun exitGodsEyeSpecialMode() {
+        updateCurrentGodsEye { st ->
+            st.copy(
+                cameraMode = GodsEyeCameraMode.COUNTRY_ORBIT,
+                trackedEntityId = null,
+                statusBanner = st.activeTargetLabel.ifBlank { st.region.name }
+            )
+        }
+    }
+
+    private suspend fun enterGodsEyeCockpitByQuery(callsignQuery: String, actor: String) {
+        var current = currentGodsEyeState()
+        if (current == null || !current.active) {
+            val targetRegion = GeoCatalog.GLOBAL
+            runGodsEyeGeoReport("vuelos en vivo", targetRegion, setOf(GodsEyeLayer.FLIGHTS, GodsEyeLayer.QUAKES), actor, GodsEyeZoomLevel.WIDE)
+            current = currentGodsEyeState()
+        }
+        var flights = current?.entities.orEmpty().filter { it.layer == GodsEyeLayer.FLIGHTS }
+        if (flights.isEmpty() && current != null) {
+            val (fetched, _) = godsEyeEngine.fetchNearbyFlights(current.region.lat, current.region.lon, radiusKm = 300.0)
+            if (fetched.isNotEmpty()) {
+                updateCurrentGodsEye { st ->
+                    st.copy(
+                        entities = st.entities.filterNot { it.layer == GodsEyeLayer.FLIGHTS } + fetched,
+                        activeLayers = st.activeLayers + GodsEyeLayer.FLIGHTS
+                    )
+                }
+                flights = fetched
+            }
+        }
+        val q = callsignQuery.trim().uppercase(java.util.Locale.ROOT)
+        val chosen = if (q.isNotBlank()) {
+            flights.firstOrNull { it.label.uppercase(java.util.Locale.ROOT).contains(q) }
+        } else {
+            flights.firstOrNull { it.altitudeKm > 0.25 } ?: flights.firstOrNull()
+        }
+        if (chosen == null) {
+            val msg = if (q.isNotBlank()) {
+                "No encontré el vuelo $q en los feeds ADS-B en vivo ahora mismo."
+            } else {
+                "No hay aeronaves en vivo disponibles en esta zona para abrir la cabina."
+            }
+            speakReply(msg, actor)
+            return
+        }
+        enterGodsEyeCockpit(chosen)
+        val altM = (chosen.altitudeKm * 1000.0).toInt()
+        val spd = chosen.speedKts?.toInt()?.let { " a $it nudos" }.orEmpty()
+        speakReply("En la cabina de ${chosen.label}, a $altM metros$spd con datos en vivo de ${chosen.sourceName}.", actor)
+    }
+
+    private suspend fun followGodsEyeSatelliteByQuery(nameQuery: String, actor: String) {
+        var current = currentGodsEyeState()
+        if (current == null || !current.active) {
+            runGodsEyeGeoReport("Estación Espacial Internacional", GeoCatalog.GLOBAL, setOf(GodsEyeLayer.SATELLITES, GodsEyeLayer.QUAKES), actor, GodsEyeZoomLevel.GLOBAL)
+            current = currentGodsEyeState()
+        }
+        var sats = current?.entities.orEmpty().filter { it.layer == GodsEyeLayer.SATELLITES }
+        if (sats.isEmpty()) {
+            val (fetched, _) = godsEyeEngine.fetchSatellitesTle(limit = 20)
+            if (fetched.isNotEmpty()) {
+                updateCurrentGodsEye { st ->
+                    st.copy(
+                        entities = st.entities.filterNot { it.layer == GodsEyeLayer.SATELLITES } + fetched,
+                        activeLayers = st.activeLayers + GodsEyeLayer.SATELLITES
+                    )
+                }
+                sats = fetched
+            }
+        }
+        val q = nameQuery.trim().uppercase(java.util.Locale.ROOT)
+        val chosen = sats.firstOrNull { it.id == "cel_25544" || it.label.uppercase(java.util.Locale.ROOT).contains(if (q.isBlank()) "ISS" else q) }
+            ?: sats.firstOrNull()
+        if (chosen == null) {
+            speakReply("No pude obtener elementos orbitales válidos de CelesTrak para seguir la estación ahora mismo.", actor)
+            return
+        }
+        followGodsEyeSatellite(chosen)
+        val vel = chosen.velocityKmPerSec?.let { "%.2f".format(java.util.Locale.US, it) } ?: "7.6"
+        speakReply("Siguiendo ${chosen.label} a ${chosen.altitudeKm.toInt()} kilómetros de altitud y $vel kilómetros por segundo con propagación SGP4 real.", actor)
     }
 
     fun toggleGodsEyeExpanded() {

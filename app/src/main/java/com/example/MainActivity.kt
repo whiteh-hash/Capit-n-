@@ -587,6 +587,11 @@ private fun CapitainRoot(
                                 onGodsEyeToggle3D = { viewModel.toggleGodsEye3D() },
                                 onGodsEyeRefresh = { viewModel.refreshGodsEyeCurrent() },
                                 onGodsEyeAnalyzeInUbuntu = { viewModel.analyzeGodsEyeEntityInUbuntu(it) },
+                                onGodsEyeSelectEntityById = { viewModel.selectGodsEyeEntityById(it) },
+                                onGodsEyeEnterCockpit = { viewModel.enterGodsEyeCockpit(it) },
+                                onGodsEyeFollowSatellite = { viewModel.followGodsEyeSatellite(it) },
+                                onGodsEyeShowFlightsTraffic = { viewModel.enterGodsEyeFlightsTraffic() },
+                                onGodsEyeExitSpecialMode = { viewModel.exitGodsEyeSpecialMode() },
                                 cesiumIonToken = uiState.cesiumIonToken,
                                 userLocation = if (sensors.locationPermissionGranted && sensors.latitude != null && sensors.longitude != null) {
                                     sensors.latitude!! to sensors.longitude!!

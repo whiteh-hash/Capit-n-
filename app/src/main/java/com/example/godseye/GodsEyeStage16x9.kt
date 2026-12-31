@@ -78,6 +78,32 @@ private const val VIRTUAL_ASSET_HOST = "appassets.androidplatform.net"
 private const val VIRTUAL_ASSET_PREFIX = "/assets/"
 private const val LOCAL_CESIUM_GLOBE_URL = "https://$VIRTUAL_ASSET_HOST/assets/globe/index.html"
 
+private fun entityToJson(e: GodsEyeEntity): JSONObject = JSONObject()
+    .put("id", e.id)
+    .put("layer", e.layer.name)
+    .put("label", e.label)
+    .put("detail", e.detail)
+    .put("lat", e.lat)
+    .put("lon", e.lon)
+    .put("altKm", e.altitudeKm)
+    .apply {
+        e.headingDeg?.let { put("headingDeg", it) }
+        e.speedKts?.let { put("speedKts", it) }
+        e.velocityKmPerSec?.let { put("velocityKmPerSec", it) }
+        if (e.orbitTrack.isNotEmpty()) {
+            val trackArr = JSONArray()
+            e.orbitTrack.forEach { pt ->
+                trackArr.put(
+                    JSONObject()
+                        .put("lat", pt.lat)
+                        .put("lon", pt.lon)
+                        .put("altKm", pt.altitudeKm)
+                )
+            }
+            put("orbitTrack", trackArr)
+        }
+    }
+
 private fun mimeTypeForAssetPath(path: String): String {
     val lower = path.lowercase()
     return when {
@@ -224,6 +250,8 @@ fun GodsEyeStage16x9(
     reloadSignal: Int = 0,
     cesiumIonToken: String = "",
     userLocation: Pair<Double, Double>? = null,
+    headline: String = "",
+    isSpeaking: Boolean = false,
     onEntitySelected: (String) -> Unit = {}
 ) {
     if (state.isExpanded && !fullBleed) {
@@ -258,17 +286,15 @@ fun GodsEyeStage16x9(
         val arr = JSONArray()
         state.visibleEntities.take(140).forEach { e ->
             arr.put(
-                JSONObject()
-                    .put("id", e.id)
-                    .put("layer", e.layer.name)
-                    .put("label", e.label)
-                    .put("detail", e.detail)
-                    .put("lat", e.lat)
-                    .put("lon", e.lon)
-                    .put("altKm", e.altitudeKm)
+                entityToJson(e)
             )
         }
         arr.toString()
+    }
+
+    val trackedPayload = remember(state.cameraMode, state.trackedEntity) {
+        val t = state.trackedEntity
+        if (t == null) "null" else entityToJson(t).toString()
     }
 
     val highlightPayload = remember(state.region.code, state.region.name, state.highlightPolygon) {
@@ -285,8 +311,23 @@ fun GodsEyeStage16x9(
             JSONObject()
                 .put("code", state.region.code)
                 .put("name", state.region.name)
-                .put("color", "#5ce1ff")
+                .put("color", "#ffb84d")
                 .put("polygon", polyArr)
+                .toString()
+        }
+    }
+
+    val calloutPayload = remember(state.region.code, state.region.name, state.region.lat, state.region.lon, state.activeTargetLabel, headline) {
+        val isCountry = state.region.code !in setOf("WORLD", "EUR", "LAT")
+        if (!isCountry) {
+            "null"
+        } else {
+            JSONObject()
+                .put("active", true)
+                .put("lat", state.region.lat)
+                .put("lon", state.region.lon)
+                .put("label", state.activeTargetLabel.ifBlank { state.region.name })
+                .put("headline", headline.ifBlank { state.activeTargetLabel.ifBlank { state.region.name } })
                 .toString()
         }
     }
@@ -330,7 +371,38 @@ fun GodsEyeStage16x9(
         )
     }
 
-    // Fly camera smoothly (allowed down to 500 m) when target, zoom, or style changes.
+    // Sync pulsing marker pin + floating headline callout card anchored on the active country.
+    LaunchedEffect(calloutPayload, globeReady, webViewRef) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (!globeReady) return@LaunchedEffect
+        wv.evaluateJavascript(
+            "window.CapitainGlobe&&window.CapitainGlobe.setCallout($calloutPayload);",
+            null
+        )
+    }
+
+    // Drive slow orbital pan around the highlighted country while speaking.
+    LaunchedEffect(isSpeaking, globeReady, webViewRef) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (!globeReady) return@LaunchedEffect
+        wv.evaluateJavascript(
+            "window.CapitainGlobe&&window.CapitainGlobe.setSpeaking($isSpeaking);",
+            null
+        )
+    }
+
+    // Sync live camera mode (COUNTRY_ORBIT / FLIGHTS_TRAFFIC / COCKPIT / FOLLOW_SATELLITE).
+    LaunchedEffect(state.cameraMode, trackedPayload, globeReady, webViewRef) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (!globeReady) return@LaunchedEffect
+        val quotedMode = JSONObject.quote(state.cameraMode.name)
+        wv.evaluateJavascript(
+            "window.CapitainGlobe&&window.CapitainGlobe.setCameraMode($quotedMode,$trackedPayload);",
+            null
+        )
+    }
+
+    // Fly smoothly from space down to the country with tilted oblique pitch (only in COUNTRY_ORBIT mode).
     LaunchedEffect(
         state.region.code,
         state.region.lat,
@@ -339,20 +411,32 @@ fun GodsEyeStage16x9(
         state.zoomLevel,
         state.styleUrlName,
         state.targetRevision,
+        state.cameraMode,
         globeReady,
         webViewRef
     ) {
         val wv = webViewRef ?: return@LaunchedEffect
-        if (!globeReady) return@LaunchedEffect
+        if (!globeReady || state.cameraMode != GodsEyeCameraMode.COUNTRY_ORBIT) return@LaunchedEffect
         val safeStyle = state.styleUrlName.takeIf {
             it in setOf("normal", "crt", "nvg", "flir", "noir")
         } ?: "normal"
-        wv.evaluateJavascript(
-            "window.CapitainGlobe&&window.CapitainGlobe.focusCamera(" +
-                "${state.region.lat},${state.region.lon},${state.safeAltitudeMeters}," +
-                "${state.zoomLevel.pitchDeg},'$safeStyle',0.95);",
-            null
-        )
+        val isCountry = state.region.code !in setOf("WORLD", "EUR", "LAT")
+        if (isCountry) {
+            val quotedKey = JSONObject.quote(state.region.code)
+            wv.evaluateJavascript(
+                "window.CapitainGlobe&&window.CapitainGlobe.flyFromSpaceToCountry(" +
+                    "${state.region.lat},${state.region.lon},${state.safeAltitudeMeters}," +
+                    "${state.zoomLevel.pitchDeg},'$safeStyle',$quotedKey);",
+                null
+            )
+        } else {
+            wv.evaluateJavascript(
+                "window.CapitainGlobe&&window.CapitainGlobe.focusCamera(" +
+                    "${state.region.lat},${state.region.lon},${state.safeAltitudeMeters}," +
+                    "${state.zoomLevel.pitchDeg},'$safeStyle',0.95);",
+                null
+            )
+        }
     }
 
     // Sync live spatial entities (flights, satellites, quakes, fires, hazards, launches).

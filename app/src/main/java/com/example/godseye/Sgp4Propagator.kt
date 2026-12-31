@@ -90,6 +90,40 @@ object Sgp4Propagator {
     }
 
     /**
+     * Computes real SGP4 ground-track positions centered on [centerUtcMillis].
+     * Strictly skips any invalid/decayed sample without fabricating points.
+     */
+    fun computeGroundTrack(
+        elements: GpElements,
+        centerUtcMillis: Long,
+        halfSpanMinutes: Int = 47,
+        stepMinutes: Int = 2
+    ): List<SatellitePosition> {
+        val safeStep = stepMinutes.coerceAtLeast(1)
+        val points = mutableListOf<SatellitePosition>()
+        var m = -halfSpanMinutes
+        while (m <= halfSpanMinutes) {
+            val t = centerUtcMillis + m * 60_000L
+            propagateAt(elements, t)?.let { points += it }
+            m += safeStep
+        }
+        return points
+    }
+
+    /**
+     * Computes true initial forward azimuth (0..360 deg, 0=North, 90=East) from (lat1,lon1) to (lat2,lon2).
+     */
+    fun computeBearingDeg(lat1Deg: Double, lon1Deg: Double, lat2Deg: Double, lon2Deg: Double): Double {
+        val phi1 = lat1Deg * DEG2RAD
+        val phi2 = lat2Deg * DEG2RAD
+        val dLam = (lon2Deg - lon1Deg) * DEG2RAD
+        val y = sin(dLam) * cos(phi2)
+        val x = cos(phi1) * sin(phi2) - sin(phi1) * cos(phi2) * cos(dLam)
+        val deg = atan2(y, x) * RAD2DEG
+        return (deg + 360.0) % 360.0
+    }
+
+    /**
      * Propagates [elements] by [tsinceMinutes] from epoch and returns TEME position/velocity (km, km/s).
      */
     fun propagateTeme(elements: GpElements, tsinceMinutes: Double): TemeState? {

@@ -41,6 +41,8 @@ sealed interface DeterministicMatch {
         val zoomLevel: GodsEyeZoomLevel = GodsEyeZoomLevel.CONTEXT
     ) : DeterministicMatch
     data class GodsEyeZoomCommand(val level: GodsEyeZoomLevel) : DeterministicMatch
+    data class GodsEyeCockpitRequest(val callsignQuery: String = "") : DeterministicMatch
+    data class GodsEyeFollowSatelliteRequest(val nameQuery: String = "ISS") : DeterministicMatch
     data object MorningBriefRequest : DeterministicMatch
     data object EnvironmentReportRequest : DeterministicMatch
     data object VoiceTestRequest : DeterministicMatch
@@ -209,6 +211,20 @@ object DeterministicRouter {
         }
         detectUnsupportedCapability(text)?.let { honestReply ->
             return DeterministicMatch.LocalAnswer(honestReply)
+        }
+        val cockpitRegex = Regex(
+            """(?:llevame|llévame|entra|entrar|vista|modo|pon(?:me)?)\s+(?:a\s+la\s+|en\s+la\s+|de\s+)?(?:cabina|cockpit)(?:\s+(?:de(?:l)?\s+)?(?:vuelo\s+|avion\s+|avión\s+)?([a-z0-9-]{2,12}))?""",
+            RegexOption.IGNORE_CASE
+        )
+        cockpitRegex.find(original)?.let { m ->
+            return DeterministicMatch.GodsEyeCockpitRequest(m.groupValues[1].trim())
+        }
+        val isIssTrackIntent = text.contains("estación espacial internacional") ||
+            text.contains("estacion espacial internacional") ||
+            text.contains("international space station") ||
+            Regex("""\b(?:sigue|seguir|rastrea|mu[eé]strame|pon|ver)\s+(?:la\s+|el\s+)?(?:iss|eei|estaci[oó]n\s+espacial)\b""", RegexOption.IGNORE_CASE).containsMatchIn(original)
+        if (isIssTrackIntent) {
+            return DeterministicMatch.GodsEyeFollowSatelliteRequest("ISS")
         }
         val isOverlayDismissIntent = text.contains("cierra ") || text.contains("cerrar ") ||
             text.contains("limpia ") || text.contains("limpiar ") || text.contains("oculta ")

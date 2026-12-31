@@ -106,11 +106,142 @@
     body.style-nvg #cesiumContainer, body.style-nvg #fallbackCanvas { filter: hue-rotate(55deg) saturate(1.75) brightness(0.95); }
     body.style-flir #cesiumContainer, body.style-flir #fallbackCanvas { filter: invert(0.86) hue-rotate(180deg) saturate(2.05) contrast(1.2); }
     body.style-crt #cesiumContainer, body.style-crt #fallbackCanvas { filter: contrast(1.06) saturate(1.1); }
+
+    /* Pulsing country marker pin + floating headline callout card */
+    #calloutOverlay {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 5;
+      overflow: hidden;
+      opacity: 0;
+      transition: opacity 260ms ease;
+    }
+    #calloutOverlay.visible {
+      opacity: 1;
+    }
+    #calloutPin {
+      position: fixed;
+      width: 0;
+      height: 0;
+      left: 0;
+      top: 0;
+      transform: translate3d(-999px, -999px, 0);
+      will-change: transform;
+    }
+    .pin-dot {
+      position: absolute;
+      left: -6px;
+      top: -6px;
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: #ffd275;
+      border: 2px solid #fff6e0;
+      box-shadow: 0 0 10px 3px rgba(255, 174, 52, 0.92), 0 0 24px 6px rgba(255, 148, 28, 0.45);
+    }
+    .pin-ring {
+      position: absolute;
+      left: -20px;
+      top: -20px;
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      border: 2px solid rgba(255, 184, 77, 0.92);
+      box-shadow: 0 0 12px rgba(255, 168, 56, 0.45);
+      animation: radarPulse 2.1s cubic-bezier(0.18, 0.72, 0.35, 1) infinite;
+      opacity: 0;
+    }
+    .pin-ring.delay {
+      animation-delay: 1.05s;
+    }
+    @keyframes radarPulse {
+      0% { transform: scale(0.28); opacity: 0.95; }
+      70% { opacity: 0.32; }
+      100% { transform: scale(1.72); opacity: 0; }
+    }
+    #calloutLeader {
+      position: fixed;
+      height: 1.6px;
+      transform-origin: 0 50%;
+      background: linear-gradient(90deg, rgba(255, 206, 120, 0.98), rgba(255, 174, 52, 0.42));
+      box-shadow: 0 0 6px rgba(255, 174, 52, 0.55);
+      left: 0;
+      top: 0;
+      width: 0;
+      opacity: 0;
+      will-change: transform, width;
+    }
+    #calloutCard {
+      position: fixed;
+      left: 0;
+      top: 0;
+      width: min(236px, 62vw);
+      padding: 8px 11px 9px 11px;
+      border-radius: 10px;
+      background: rgba(8, 12, 22, 0.86);
+      border: 1px solid rgba(255, 184, 77, 0.68);
+      border-left: 3px solid #ffb84d;
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.58), 0 0 18px rgba(255, 168, 56, 0.18);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      color: #f8fafc;
+      transform: translate3d(-999px, -999px, 0);
+      will-change: transform;
+    }
+    .callout-eyebrow {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: 0.9px;
+      text-transform: uppercase;
+      color: #ffd275;
+      margin-bottom: 3px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .callout-eyebrow-dot {
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      background: #ffb84d;
+      box-shadow: 0 0 6px rgba(255, 184, 77, 0.95);
+    }
+    .callout-headline {
+      font-size: 11.5px;
+      line-height: 1.32;
+      font-weight: 600;
+      color: #f8fafc;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
+    }
   </style>
 </head>
 <body class="style-normal">
   <div id="cesiumContainer"></div>
   <canvas id="fallbackCanvas"></canvas>
+  <div id="calloutOverlay" aria-hidden="true">
+    <div id="calloutLeader"></div>
+    <div id="calloutPin">
+      <div class="pin-ring"></div>
+      <div class="pin-ring delay"></div>
+      <div class="pin-dot"></div>
+    </div>
+    <div id="calloutCard">
+      <div class="callout-eyebrow">
+        <span class="callout-eyebrow-dot"></span>
+        <span id="calloutCountryLabel"></span>
+      </div>
+      <div id="calloutHeadlineText" class="callout-headline"></div>
+    </div>
+  </div>
   <div id="extraAttribution" class="extra-attribution">Esri · Natural Earth</div>
   <div id="shaderOverlay" class="shader-overlay shader-normal"></div>
 
@@ -161,10 +292,29 @@
         activeImageryLabel: 'NE2 Local',
         entities: [],
         highlight: null,
+        callout: null,
         userLocation: null,
+        isSpeaking: false,
+        cameraMode: 'COUNTRY_ORBIT',
+        trackedEntityId: null,
         ready: false,
         usingFallback: false,
         hasCameraCommand: false
+      };
+
+      var orbit = {
+        active: false,
+        flying: false,
+        userPaused: false,
+        targetLat: 20.0,
+        targetLon: -15.0,
+        targetRange: 16500000,
+        targetPitchRad: -0.768,
+        headingRad: 0,
+        lastFrameMs: 0,
+        rafId: null,
+        isCountryLocked: false,
+        lastFocusedKey: ''
       };
 
       var viewer = null;
@@ -172,12 +322,31 @@
       var highlightDataSource = null;
       var highlightEntity = null;
       var highlightOutlineEntity = null;
+      var highlightGlowEntities = [];
+      var issAssemblyEntities = [];
+      var orbitTrackEntities = [];
       var userLocEntity = null;
       var localBaseLayer = null;
       var esriLayer = null;
       var ionImageryLayer = null;
       var bordersOverlayLayer = null;
       var osmBuildingsTileset = null;
+
+      var PLANE_ICON_CYAN = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">' +
+        '<path d="M16 2l2.3 9.2 10.7 5.2v2.9l-10.4-2.8-0.7 7.4 3.4 2.6v2.1L16 27.1l-5.3 1.5v-2.1l3.4-2.6-0.7-7.4L3 19.3v-2.9l10.7-5.2L16 2z" fill="#64f0c8" stroke="#05131c" stroke-width="1.3" stroke-linejoin="round"/></svg>'
+      );
+      var PLANE_ICON_AMBER = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">' +
+        '<path d="M16 2l2.3 9.2 10.7 5.2v2.9l-10.4-2.8-0.7 7.4 3.4 2.6v2.1L16 27.1l-5.3 1.5v-2.1l3.4-2.6-0.7-7.4L3 19.3v-2.9l10.7-5.2L16 2z" fill="#ffd275" stroke="#1b1004" stroke-width="1.4" stroke-linejoin="round"/></svg>'
+      );
+      var SAT_ICON_VIOLET = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">' +
+        '<rect x="2" y="12" width="9" height="8" rx="1" fill="#5ce1ff" stroke="#07121e" stroke-width="1.2"/>' +
+        '<rect x="21" y="12" width="9" height="8" rx="1" fill="#5ce1ff" stroke="#07121e" stroke-width="1.2"/>' +
+        '<rect x="12" y="10" width="8" height="12" rx="2" fill="#f8fafc" stroke="#07121e" stroke-width="1.2"/>' +
+        '<line x1="11" y1="16" x2="21" y2="16" stroke="#ffd275" stroke-width="2"/></svg>'
+      );
       var esriErrorCount = 0;
       var countriesGeoJson = null;
       var countriesByCode = Object.create(null);
@@ -192,6 +361,14 @@
       var shaderEl = document.getElementById('shaderOverlay');
       var fallbackCanvas = document.getElementById('fallbackCanvas');
       var extraAttrEl = document.getElementById('extraAttribution');
+      var calloutOverlayEl = document.getElementById('calloutOverlay');
+      var calloutPinEl = document.getElementById('calloutPin');
+      var calloutLeaderEl = document.getElementById('calloutLeader');
+      var calloutCardEl = document.getElementById('calloutCard');
+      var calloutCountryEl = document.getElementById('calloutCountryLabel');
+      var calloutHeadlineEl = document.getElementById('calloutHeadlineText');
+      var lastCalloutPos = { x: -9999, y: -9999, visible: false };
+      var ORBIT_SPEED_RAD_PER_SEC = 0.068;
 
       var DIAG_LABELS = [
         '0/7 Base (WebGL1 · sin OIT · sin atm. suelo)',
@@ -628,6 +805,100 @@
           viewer.entities.remove(highlightOutlineEntity);
           highlightOutlineEntity = null;
         }
+        if (highlightGlowEntities.length > 0) {
+          for (var i = 0; i < highlightGlowEntities.length; i++) {
+            try { viewer.entities.remove(highlightGlowEntities[i]); } catch (e) {}
+          }
+          highlightGlowEntities = [];
+        }
+      }
+
+      function addGlowingRing(flatLonLat, coreColor, haloColor) {
+        if (!viewer || !flatLonLat || flatLonLat.length < 6) return;
+        var positions = Cesium.Cartesian3.fromDegreesArray(flatLonLat);
+        var halo = viewer.entities.add({
+          polyline: {
+            positions: positions,
+            width: 9.5,
+            clampToGround: true,
+            material: new Cesium.PolylineGlowMaterialProperty({
+              glowPower: 0.34,
+              taperPower: 1.0,
+              color: haloColor
+            })
+          }
+        });
+        var core = viewer.entities.add({
+          polyline: {
+            positions: positions,
+            width: 2.9,
+            clampToGround: true,
+            material: new Cesium.PolylineGlowMaterialProperty({
+              glowPower: 0.14,
+              taperPower: 1.0,
+              color: coreColor
+            })
+          }
+        });
+        highlightGlowEntities.push(halo, core);
+      }
+
+      function renderGeoJsonHighlightWithGlow(feature, accent) {
+        var geom = feature && feature.geometry;
+        if (!geom || !geom.coordinates) return false;
+        var fillCol = accent.withAlpha(0.22);
+        var haloCol = Cesium.Color.fromCssColorString('#ff9d1a').withAlpha(0.62);
+        var coreCol = Cesium.Color.fromCssColorString('#ffe5a3').withAlpha(0.99);
+        var polys = geom.type === 'Polygon' ? [geom.coordinates] : (geom.type === 'MultiPolygon' ? geom.coordinates : []);
+        if (polys.length === 0) return false;
+
+        var addedAny = false;
+        for (var pi = 0; pi < polys.length; pi++) {
+          var poly = polys[pi];
+          if (!Array.isArray(poly) || !Array.isArray(poly[0]) || poly[0].length < 3) continue;
+          var outerFlat = [];
+          var outerRing = poly[0];
+          for (var i = 0; i < outerRing.length; i++) {
+            var lon = safeNum(outerRing[i][0], NaN);
+            var lat = safeNum(outerRing[i][1], NaN);
+            if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue;
+            outerFlat.push(lon, lat);
+          }
+          if (outerFlat.length < 6) continue;
+          // Ensure closed ring so the glowing perimeter has zero gap.
+          var flen = outerFlat.length;
+          if (Math.abs(outerFlat[0] - outerFlat[flen - 2]) > 0.0001 || Math.abs(outerFlat[1] - outerFlat[flen - 1]) > 0.0001) {
+            outerFlat.push(outerFlat[0], outerFlat[1]);
+          }
+          var holes = [];
+          for (var h = 1; h < poly.length; h++) {
+            var hRing = poly[h];
+            if (!Array.isArray(hRing) || hRing.length < 3) continue;
+            var hFlat = [];
+            for (var hi = 0; hi < hRing.length; hi++) {
+              var hlon = safeNum(hRing[hi][0], NaN);
+              var hlat = safeNum(hRing[hi][1], NaN);
+              if (Number.isFinite(hlon) && Number.isFinite(hlat)) hFlat.push(hlon, hlat);
+            }
+            if (hFlat.length >= 6) {
+              holes.push(new Cesium.PolygonHierarchy(Cesium.Cartesian3.fromDegreesArray(hFlat)));
+              addGlowingRing(hFlat, coreCol, haloCol);
+            }
+          }
+          var fillEnt = viewer.entities.add({
+            name: String((feature.properties && (feature.properties.NAME_ES || feature.properties.NAME)) || 'País destacado'),
+            polygon: {
+              hierarchy: new Cesium.PolygonHierarchy(Cesium.Cartesian3.fromDegreesArray(outerFlat), holes),
+              material: fillCol,
+              outline: false,
+              classificationType: Cesium.ClassificationType.TERRAIN
+            }
+          });
+          highlightGlowEntities.push(fillEnt);
+          addGlowingRing(outerFlat, coreCol, haloCol);
+          addedAny = true;
+        }
+        return addedAny;
       }
 
       function renderFallbackPolygonOnCesium(region, accent) {
@@ -646,31 +917,30 @@
           flat.push(lon, lat);
         }
         if (flat.length < 6) return;
+        var flen = flat.length;
+        if (Math.abs(flat[0] - flat[flen - 2]) > 0.0001 || Math.abs(flat[1] - flat[flen - 1]) > 0.0001) {
+          flat.push(flat[0], flat[1]);
+        }
         highlightEntity = viewer.entities.add({
           name: String(region.name || 'Zona destacada'),
           polygon: {
             hierarchy: Cesium.Cartesian3.fromDegreesArray(flat),
-            material: accent.withAlpha(0.14),
+            material: accent.withAlpha(0.22),
+            outline: false,
             classificationType: Cesium.ClassificationType.TERRAIN
           }
         });
-        highlightOutlineEntity = viewer.entities.add({
-          polyline: {
-            positions: Cesium.Cartesian3.fromDegreesArray(flat),
-            width: 2.4,
-            clampToGround: true,
-            material: new Cesium.PolylineGlowMaterialProperty({
-              glowPower: 0.25,
-              color: accent.withAlpha(0.9)
-            })
-          }
-        });
+        addGlowingRing(
+          flat,
+          Cesium.Color.fromCssColorString('#ffe5a3').withAlpha(0.99),
+          Cesium.Color.fromCssColorString('#ff9d1a').withAlpha(0.62)
+        );
       }
 
       function renderHighlightOnCesium(region) {
         if (!viewer || state.usingFallback || typeof window.Cesium === 'undefined') return;
         var code = region ? String(region.code || '').toUpperCase().trim() : '';
-        if (code === lastHighlightCode && (highlightDataSource || highlightEntity || !code || NON_COUNTRY_CODES[code])) {
+        if (code === lastHighlightCode && (highlightGlowEntities.length > 0 || highlightDataSource || highlightEntity || !code || NON_COUNTRY_CODES[code])) {
           return;
         }
         lastHighlightCode = code;
@@ -681,91 +951,242 @@
           return;
         }
 
-        var accent = Cesium.Color.fromCssColorString(region.color || '#5ce1ff');
+        var accent = Cesium.Color.fromCssColorString(region.color || '#ffb84d');
         loadCountriesGeoJson().then(function () {
           if (reqSeq !== highlightRequestSeq || !viewer || state.usingFallback) return;
           var feature = findCountryFeature(region);
-          if (feature && typeof Cesium.GeoJsonDataSource !== 'undefined') {
-            var geoFeature = {
-              type: 'FeatureCollection',
-              features: [feature]
-            };
-            Cesium.GeoJsonDataSource.load(geoFeature, {
-              stroke: accent.withAlpha(0.96),
-              strokeWidth: 3.0,
-              fill: accent.withAlpha(0.18),
-              clampToGround: true
-            }).then(function (ds) {
-              if (reqSeq !== highlightRequestSeq || !viewer || state.usingFallback) return;
-              var ents = ds.entities.values;
-              for (var i = 0; i < ents.length; i++) {
-                var ent = ents[i];
-                if (ent.polygon) {
-                  ent.polygon.material = accent.withAlpha(0.18);
-                  ent.polygon.outline = false;
-                  ent.polygon.classificationType = Cesium.ClassificationType.TERRAIN;
-                }
-                if (ent.polyline) {
-                  ent.polyline.width = 3.0;
-                  ent.polyline.clampToGround = true;
-                  ent.polyline.material = new Cesium.PolylineGlowMaterialProperty({
-                    glowPower: 0.28,
-                    color: accent.withAlpha(0.96)
-                  });
-                }
+          if (feature) {
+            try {
+              var ok = renderGeoJsonHighlightWithGlow(feature, accent);
+              if (ok) {
+                requestRenderNow();
+                return;
               }
+            } catch (glowErr) {
               clearHighlightOnCesium();
-              highlightDataSource = ds;
-              viewer.dataSources.add(ds);
-              requestRenderNow();
-            }).catch(function () {
-              if (reqSeq !== highlightRequestSeq || !viewer || state.usingFallback) return;
-              renderFallbackPolygonOnCesium(region, accent);
-              requestRenderNow();
-            });
-          } else {
-            renderFallbackPolygonOnCesium(region, accent);
-            requestRenderNow();
+              console.warn('Glow highlight fallback:', glowErr && glowErr.message ? glowErr.message : glowErr);
+            }
           }
+          renderFallbackPolygonOnCesium(region, accent);
+          requestRenderNow();
         });
+      }
+
+      function clearOrbitalExtras() {
+        if (!viewer) return;
+        for (var i = 0; i < issAssemblyEntities.length; i++) {
+          try { viewer.entities.remove(issAssemblyEntities[i]); } catch (e) {}
+        }
+        issAssemblyEntities = [];
+        for (var j = 0; j < orbitTrackEntities.length; j++) {
+          try { viewer.entities.remove(orbitTrackEntities[j]); } catch (e) {}
+        }
+        orbitTrackEntities = [];
+      }
+
+      function renderOrbitTrack(trackPts, colorCss) {
+        if (!viewer || state.usingFallback || !Array.isArray(trackPts) || trackPts.length < 2) return;
+        var seg = [];
+        var prevLon = null;
+        var glowColor = Cesium.Color.fromCssColorString(colorCss || '#5ce1ff').withAlpha(0.86);
+        function flushSeg() {
+          if (seg.length < 6) { seg = []; return; }
+          var ent = viewer.entities.add({
+            polyline: {
+              positions: Cesium.Cartesian3.fromDegreesArrayHeights(seg),
+              width: 2.8,
+              material: new Cesium.PolylineGlowMaterialProperty({
+                glowPower: 0.24,
+                taperPower: 1.0,
+                color: glowColor
+              })
+            }
+          });
+          orbitTrackEntities.push(ent);
+          seg = [];
+        }
+        for (var i = 0; i < trackPts.length; i++) {
+          var p = trackPts[i];
+          var lat = safeNum(p.lat, NaN);
+          var lon = safeNum(p.lon, NaN);
+          var altM = Math.max(120000, safeNum(p.altKm, 408) * 1000);
+          if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+          if (prevLon !== null && Math.abs(lon - prevLon) > 180) {
+            flushSeg();
+          }
+          seg.push(lon, lat, altM);
+          prevLon = lon;
+        }
+        flushSeg();
+      }
+
+      function renderProceduralSatellite3D(satObj) {
+        if (!viewer || !satObj) return;
+        var lat = safeNum(satObj.lat, NaN);
+        var lon = safeNum(satObj.lon, NaN);
+        var altM = Math.max(180000, safeNum(satObj.altKm, 408) * 1000);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+        var hdgRad = Cesium.Math.toRadians(safeNum(satObj.headingDeg, 51));
+        var center = Cesium.Cartesian3.fromDegrees(lon, lat, altM);
+        var enu = Cesium.Transforms.eastNorthUpToFixedFrame(center);
+        var rotZ = Cesium.Matrix3.fromRotationZ(-hdgRad);
+        var rotM = Cesium.Matrix4.fromRotationTranslation(rotZ, Cesium.Cartesian3.ZERO);
+        var localFrame = Cesium.Matrix4.multiply(enu, rotM, new Cesium.Matrix4());
+        var orient = Cesium.Transforms.headingPitchRollQuaternion(center, new Cesium.HeadingPitchRoll(hdgRad, 0, 0));
+
+        function localPos(x, y, z) {
+          return Cesium.Matrix4.multiplyByPoint(localFrame, new Cesium.Cartesian3(x, y, z), new Cesium.Cartesian3());
+        }
+
+        var whiteMat = Cesium.Color.fromCssColorString('#e8eff7');
+        var darkEdge = Cesium.Color.fromCssColorString('#334155').withAlpha(0.9);
+        var solarMat = Cesium.Color.fromCssColorString('#d9a441').withAlpha(0.95);
+        var solarEdge = Cesium.Color.fromCssColorString('#5ce1ff').withAlpha(0.65);
+
+        // Main integrated truss spine (X axis across orbital direction)
+        issAssemblyEntities.push(viewer.entities.add({
+          id: 'iss_3d_truss',
+          position: center,
+          orientation: orient,
+          box: { dimensions: new Cesium.Cartesian3(185, 7, 7), material: whiteMat, outline: true, outlineColor: darkEdge }
+        }));
+        // Pressurized central laboratory & docking modules along velocity axis (Y axis)
+        issAssemblyEntities.push(viewer.entities.add({
+          id: 'iss_3d_core',
+          position: localPos(0, 0, 0),
+          orientation: orient,
+          box: { dimensions: new Cesium.Cartesian3(12, 92, 12), material: whiteMat, outline: true, outlineColor: darkEdge }
+        }));
+        issAssemblyEntities.push(viewer.entities.add({
+          id: 'iss_3d_cross_mod',
+          position: localPos(0, 26, 0),
+          orientation: orient,
+          box: { dimensions: new Cesium.Cartesian3(44, 11, 11), material: Cesium.Color.fromCssColorString('#cfdbe8'), outline: true, outlineColor: darkEdge }
+        }));
+        // 4 pairs of golden-blue solar array wings mounted cleanly along the truss
+        var wingXs = [-76, -54, 54, 76];
+        for (var wx = 0; wx < wingXs.length; wx++) {
+          var ox = wingXs[wx];
+          issAssemblyEntities.push(viewer.entities.add({
+            position: localPos(ox, 34, 0),
+            orientation: orient,
+            box: { dimensions: new Cesium.Cartesian3(15, 58, 1.8), material: solarMat, outline: true, outlineColor: solarEdge }
+          }));
+          issAssemblyEntities.push(viewer.entities.add({
+            position: localPos(ox, -34, 0),
+            orientation: orient,
+            box: { dimensions: new Cesium.Cartesian3(15, 58, 1.8), material: solarMat, outline: true, outlineColor: solarEdge }
+          }));
+        }
       }
 
       function renderEntitiesOnCesium(items) {
         if (!viewer || state.usingFallback || !entityCollection || typeof window.Cesium === 'undefined') return;
         entityCollection.entities.removeAll();
+        clearOrbitalExtras();
         var maxItems = Math.min(items.length, 140);
+        var inTrafficMode = state.cameraMode === 'FLIGHTS_TRAFFIC';
+        var trackCandidate = null;
         for (var i = 0; i < maxItems; i++) {
           var e = items[i];
           var lat = safeNum(e.lat, NaN);
           var lon = safeNum(e.lon, NaN);
           if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
           var layer = String(e.layer || 'QUAKES').toUpperCase();
+          var entId = String(e.id || ('ent_' + i));
+          var isTracked = state.trackedEntityId && state.trackedEntityId === entId;
           var color = Cesium.Color.fromCssColorString(LAYER_COLORS[layer] || '#5ce1ff');
           var altM = layer === 'SATELLITES' ? Math.max(400000, safeNum(e.altKm, 408) * 1000) : Math.max(0, safeNum(e.altKm, 0) * 1000);
-          entityCollection.entities.add({
-            id: String(e.id || ('ent_' + i)),
-            name: String(e.label || ''),
-            position: Cesium.Cartesian3.fromDegrees(lon, lat, altM),
-            point: {
-              pixelSize: layer === 'QUAKES' || layer === 'FIRES' ? 7 : 6,
-              color: color,
-              outlineColor: Cesium.Color.WHITE.withAlpha(0.85),
-              outlineWidth: 1.2,
-              disableDepthTestDistance: Number.POSITIVE_INFINITY
-            },
-            label: {
-              text: String(e.label || ''),
-              font: '600 11px monospace',
-              fillColor: Cesium.Color.fromCssColorString('#eef8ff'),
-              outlineColor: Cesium.Color.fromCssColorString('#02050b'),
-              outlineWidth: 2,
-              style: Cesium.LabelStyle.FILL_AND_OUTLINE,
-              verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
-              pixelOffset: new Cesium.Cartesian2(0, -10),
-              distanceDisplayCondition: new Cesium.DistanceDisplayCondition(500, 6500000),
-              disableDepthTestDistance: Number.POSITIVE_INFINITY
+
+          if (layer === 'SATELLITES' && Array.isArray(e.orbitTrack) && e.orbitTrack.length >= 2) {
+            if (isTracked || (!trackCandidate && (entId === 'cel_25544' || String(e.label || '').toUpperCase().indexOf('ISS') >= 0))) {
+              trackCandidate = e;
             }
-          });
+          }
+
+          if (layer === 'FLIGHTS') {
+            var hdg = safeNum(e.headingDeg, 0);
+            entityCollection.entities.add({
+              id: entId,
+              name: String(e.label || ''),
+              position: Cesium.Cartesian3.fromDegrees(lon, lat, altM),
+              billboard: {
+                image: isTracked ? PLANE_ICON_AMBER : PLANE_ICON_CYAN,
+                width: isTracked ? 26 : (inTrafficMode ? 22 : 17),
+                height: isTracked ? 26 : (inTrafficMode ? 22 : 17),
+                rotation: -Cesium.Math.toRadians(hdg),
+                alignedAxis: Cesium.Cartesian3.UNIT_Z,
+                disableDepthTestDistance: Number.POSITIVE_INFINITY
+              },
+              label: {
+                text: String(e.label || ''),
+                font: '600 10px monospace',
+                fillColor: isTracked ? Cesium.Color.fromCssColorString('#ffd275') : Cesium.Color.fromCssColorString('#d7fff3'),
+                outlineColor: Cesium.Color.fromCssColorString('#02050b'),
+                outlineWidth: 2,
+                style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+                verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+                pixelOffset: new Cesium.Cartesian2(0, -14),
+                distanceDisplayCondition: new Cesium.DistanceDisplayCondition(300, inTrafficMode ? 5500000 : 2800000),
+                disableDepthTestDistance: Number.POSITIVE_INFINITY
+              }
+            });
+          } else if (layer === 'SATELLITES') {
+            entityCollection.entities.add({
+              id: entId,
+              name: String(e.label || ''),
+              position: Cesium.Cartesian3.fromDegrees(lon, lat, altM),
+              billboard: {
+                image: SAT_ICON_VIOLET,
+                width: isTracked ? 26 : 20,
+                height: isTracked ? 26 : 20,
+                disableDepthTestDistance: Number.POSITIVE_INFINITY
+              },
+              label: {
+                text: String(e.label || ''),
+                font: '700 10.5px monospace',
+                fillColor: Cesium.Color.fromCssColorString('#d8ecff'),
+                outlineColor: Cesium.Color.fromCssColorString('#02050b'),
+                outlineWidth: 2.2,
+                style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+                verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+                pixelOffset: new Cesium.Cartesian2(0, -15),
+                distanceDisplayCondition: new Cesium.DistanceDisplayCondition(500, 18000000),
+                disableDepthTestDistance: Number.POSITIVE_INFINITY
+              }
+            });
+          } else {
+            entityCollection.entities.add({
+              id: entId,
+              name: String(e.label || ''),
+              position: Cesium.Cartesian3.fromDegrees(lon, lat, altM),
+              point: {
+                pixelSize: layer === 'QUAKES' || layer === 'FIRES' ? 7 : 6,
+                color: color,
+                outlineColor: Cesium.Color.WHITE.withAlpha(0.85),
+                outlineWidth: 1.2,
+                disableDepthTestDistance: Number.POSITIVE_INFINITY
+              },
+              label: {
+                text: String(e.label || ''),
+                font: '600 11px monospace',
+                fillColor: Cesium.Color.fromCssColorString('#eef8ff'),
+                outlineColor: Cesium.Color.fromCssColorString('#02050b'),
+                outlineWidth: 2,
+                style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+                verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+                pixelOffset: new Cesium.Cartesian2(0, -10),
+                distanceDisplayCondition: new Cesium.DistanceDisplayCondition(500, 6500000),
+                disableDepthTestDistance: Number.POSITIVE_INFINITY
+              }
+            });
+          }
+        }
+        if (trackCandidate && (state.cameraMode === 'FOLLOW_SATELLITE' || state.cameraMode === 'COUNTRY_ORBIT')) {
+          renderOrbitTrack(trackCandidate.orbitTrack, state.cameraMode === 'FOLLOW_SATELLITE' ? '#5ce1ff' : 'rgba(92,225,255,0.62)');
+          if (state.cameraMode === 'FOLLOW_SATELLITE') {
+            renderProceduralSatellite3D(trackCandidate);
+          }
         }
         requestRenderNow();
       }
@@ -792,20 +1213,228 @@
         requestRenderNow();
       }
 
-      function flyCameraCesium(lat, lon, altMeters, pitchDeg, durationSec) {
+      function hideCalloutOverlay() {
+        if (!calloutOverlayEl) return;
+        calloutOverlayEl.classList.remove('visible');
+        lastCalloutPos.visible = false;
+      }
+
+      function applyCalloutContent(callout) {
+        if (!calloutOverlayEl || !calloutCountryEl || !calloutHeadlineEl) return;
+        if (!callout || !callout.active) {
+          hideCalloutOverlay();
+          return;
+        }
+        calloutCountryEl.textContent = String(callout.label || '').trim().toUpperCase();
+        var hl = String(callout.headline || '').trim();
+        calloutHeadlineEl.textContent = hl || String(callout.label || '').trim();
+      }
+
+      function positionCalloutAtScreen(sx, sy) {
+        if (!calloutOverlayEl || !calloutPinEl || !calloutCardEl || !calloutLeaderEl) return;
+        var w = window.innerWidth || 360;
+        var h = window.innerHeight || 640;
+        if (!Number.isFinite(sx) || !Number.isFinite(sy) || sx < -20 || sx > w + 20 || sy < -20 || sy > h + 20) {
+          hideCalloutOverlay();
+          return;
+        }
+        if (lastCalloutPos.visible && Math.abs(sx - lastCalloutPos.x) < 0.5 && Math.abs(sy - lastCalloutPos.y) < 0.5) {
+          return;
+        }
+        lastCalloutPos.x = sx;
+        lastCalloutPos.y = sy;
+        lastCalloutPos.visible = true;
+
+        calloutPinEl.style.transform = 'translate3d(' + sx.toFixed(1) + 'px,' + sy.toFixed(1) + 'px,0)';
+        var cardW = calloutCardEl.offsetWidth || Math.min(236, w * 0.62);
+        var cardH = calloutCardEl.offsetHeight || 58;
+        var marginX = 12;
+        var topSafe = 86;
+        var bottomSafe = Math.max(150, h * 0.22);
+
+        // Place card cleanly up-right of the pulsing pin (flip left/below near viewport edges).
+        var cardX = sx + 28;
+        if (cardX + cardW > w - marginX) {
+          cardX = sx - 28 - cardW;
+        }
+        cardX = Math.max(marginX, Math.min(w - marginX - cardW, cardX));
+
+        var cardY = sy - 64 - cardH * 0.5;
+        if (cardY < topSafe) {
+          cardY = sy + 28;
+        }
+        cardY = Math.max(topSafe, Math.min(h - bottomSafe - cardH, cardY));
+
+        calloutCardEl.style.transform = 'translate3d(' + cardX.toFixed(1) + 'px,' + cardY.toFixed(1) + 'px,0)';
+
+        // Draw crisp leader line from pin center to the closest vertical edge of the card.
+        var anchorX = (cardX + cardW * 0.5 >= sx) ? cardX : (cardX + cardW);
+        var anchorY = cardY + Math.min(cardH - 12, Math.max(12, cardH * 0.5));
+        var dx = anchorX - sx;
+        var dy = anchorY - sy;
+        var len = Math.sqrt(dx * dx + dy * dy);
+        var ang = Math.atan2(dy, dx) * (180 / Math.PI);
+        calloutLeaderEl.style.transform = 'translate3d(' + sx.toFixed(1) + 'px,' + sy.toFixed(1) + 'px,0) rotate(' + ang.toFixed(2) + 'deg)';
+        calloutLeaderEl.style.width = Math.max(0, len).toFixed(1) + 'px';
+        calloutLeaderEl.style.opacity = len > 18 ? '1' : '0';
+
+        calloutOverlayEl.classList.add('visible');
+      }
+
+      function updateCalloutPositionCesium() {
         if (!viewer || state.usingFallback || typeof window.Cesium === 'undefined') return;
+        if (state.cameraMode !== 'COUNTRY_ORBIT') {
+          hideCalloutOverlay();
+          return;
+        }
+        var c = state.callout;
+        if (!c || !c.active || !Number.isFinite(Number(c.lat)) || !Number.isFinite(Number(c.lon))) {
+          hideCalloutOverlay();
+          return;
+        }
+        var worldPos = Cesium.Cartesian3.fromDegrees(Number(c.lon), Number(c.lat), 0);
+        try {
+          var occluder = new Cesium.EllipsoidalOccluder(Cesium.Ellipsoid.WGS84, viewer.camera.positionWC);
+          if (!occluder.isPointVisible(worldPos)) {
+            hideCalloutOverlay();
+            return;
+          }
+          var projFn = (Cesium.SceneTransforms && typeof Cesium.SceneTransforms.worldToWindowCoordinates === 'function')
+            ? Cesium.SceneTransforms.worldToWindowCoordinates
+            : (Cesium.SceneTransforms && Cesium.SceneTransforms.wgs84ToWindowCoordinates);
+          if (!projFn) {
+            hideCalloutOverlay();
+            return;
+          }
+          var win = projFn(viewer.scene, worldPos);
+          if (!Cesium.defined(win)) {
+            hideCalloutOverlay();
+            return;
+          }
+          positionCalloutAtScreen(win.x, win.y);
+        } catch (e) {
+          hideCalloutOverlay();
+        }
+      }
+
+      function stopOrbit(releaseTransform) {
+        orbit.active = false;
+        if (orbit.rafId !== null) {
+          cancelAnimationFrame(orbit.rafId);
+          orbit.rafId = null;
+        }
+        if (releaseTransform && viewer && !state.usingFallback && typeof window.Cesium !== 'undefined') {
+          try {
+            viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+          } catch (e) {}
+        }
+      }
+
+      function orbitTick(nowMs) {
+        if (!orbit.active || !viewer || state.usingFallback || !state.isSpeaking || orbit.userPaused || !orbit.isCountryLocked) {
+          stopOrbit(true);
+          return;
+        }
+        var dt = orbit.lastFrameMs > 0 ? Math.min(0.08, (nowMs - orbit.lastFrameMs) / 1000) : 0.016;
+        orbit.lastFrameMs = nowMs;
+        orbit.headingRad += ORBIT_SPEED_RAD_PER_SEC * dt;
+        try {
+          var targetCenter = Cesium.Cartesian3.fromDegrees(orbit.targetLon, orbit.targetLat, 0);
+          viewer.camera.lookAt(
+            targetCenter,
+            new Cesium.HeadingPitchRange(orbit.headingRad, orbit.targetPitchRad, orbit.targetRange)
+          );
+          updateCalloutPositionCesium();
+          requestRenderNow();
+        } catch (e) {
+          stopOrbit(true);
+          return;
+        }
+        orbit.rafId = requestAnimationFrame(orbitTick);
+      }
+
+      function startOrbit() {
+        if (!viewer || state.usingFallback || !state.isSpeaking || orbit.userPaused || !orbit.isCountryLocked || orbit.flying) {
+          return;
+        }
+        if (orbit.active) return;
+        orbit.active = true;
+        orbit.lastFrameMs = 0;
+        orbit.rafId = requestAnimationFrame(orbitTick);
+      }
+
+      function pauseOrbitForUser() {
+        if (!orbit.userPaused) {
+          orbit.userPaused = true;
+          stopOrbit(true);
+        }
+      }
+
+      function flyCameraCesium(lat, lon, altMeters, pitchDeg, durationSec, isNewCountry, fromSpace) {
+        if (!viewer || state.usingFallback || typeof window.Cesium === 'undefined') return;
+        stopOrbit(true);
         var safeLat = Math.max(-85, Math.min(85, safeNum(lat, 20)));
         var safeLon = Math.max(-180, Math.min(180, safeNum(lon, -15)));
         var safeRange = clampAlt(altMeters);
-        var pitchVal = safeNum(pitchDeg, -62);
-        var pitchRad = Cesium.Math.toRadians(Math.max(-89, Math.min(-18, pitchVal <= 0 ? pitchVal : -pitchVal)));
-        var headingRad = Cesium.Math.toRadians(0);
+        var isCountry = Boolean(state.highlight && state.highlight.code && !NON_COUNTRY_CODES[String(state.highlight.code).toUpperCase()]);
+        var pitchVal = safeNum(pitchDeg, isCountry ? -44 : -84);
+        var clampedPitchDeg = isCountry
+          ? Math.max(-52, Math.min(-34, pitchVal <= 0 ? pitchVal : -pitchVal))
+          : Math.max(-89, Math.min(-18, pitchVal <= 0 ? pitchVal : -pitchVal));
+        var pitchRad = Cesium.Math.toRadians(clampedPitchDeg);
+
+        orbit.targetLat = safeLat;
+        orbit.targetLon = safeLon;
+        orbit.targetRange = safeRange;
+        orbit.targetPitchRad = pitchRad;
+        orbit.isCountryLocked = isCountry;
+
+        if (isNewCountry) {
+          orbit.userPaused = false;
+          orbit.headingRad = Cesium.Math.toRadians(-14);
+        }
+
         var targetCenter = Cesium.Cartesian3.fromDegrees(safeLon, safeLat, 0);
         var boundingSphere = new Cesium.BoundingSphere(targetCenter, 0);
+
+        if (fromSpace && isCountry) {
+          var currentHeight = 0;
+          try {
+            currentHeight = viewer.camera.positionCartographic ? viewer.camera.positionCartographic.height : 0;
+          } catch (e) {}
+          // Only pull up to space altitude when entering from a close-up elsewhere or initial globe boot.
+          if (currentHeight < 6500000 || isNewCountry) {
+            var spaceAlt = Math.min(MAX_ALT_METERS, Math.max(safeRange * 3.0, 11500000));
+            try {
+              viewer.camera.setView({
+                destination: Cesium.Cartesian3.fromDegrees(safeLon, safeLat, spaceAlt),
+                orientation: {
+                  heading: Cesium.Math.toRadians(-26),
+                  pitch: Cesium.Math.toRadians(-88),
+                  roll: 0
+                }
+              });
+            } catch (e) {}
+          }
+        }
+
+        var flyDur = fromSpace && isCountry ? 2.35 : safeNum(durationSec, 0.95);
+        orbit.flying = true;
         viewer.camera.flyToBoundingSphere(boundingSphere, {
-          offset: new Cesium.HeadingPitchRange(headingRad, pitchRad, safeRange),
-          duration: safeNum(durationSec, 0.95),
-          easingFunction: Cesium.EasingFunction.CUBIC_IN_OUT
+          offset: new Cesium.HeadingPitchRange(orbit.headingRad, pitchRad, safeRange),
+          duration: flyDur,
+          easingFunction: Cesium.EasingFunction.CUBIC_IN_OUT,
+          complete: function () {
+            orbit.flying = false;
+            updateCalloutPositionCesium();
+            requestRenderNow();
+            if (state.isSpeaking && !orbit.userPaused && orbit.isCountryLocked) {
+              startOrbit();
+            }
+          },
+          cancel: function () {
+            orbit.flying = false;
+          }
         });
         requestRenderNow();
       }
@@ -1002,7 +1631,12 @@
           viewer.dataSources.add(entityCollection);
           applyDiagState(0);
 
+          viewer.scene.postRender.addEventListener(updateCalloutPositionCesium);
+
           var handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+          handler.setInputAction(function () { pauseOrbitForUser(); }, Cesium.ScreenSpaceEventType.LEFT_DOWN);
+          handler.setInputAction(function () { pauseOrbitForUser(); }, Cesium.ScreenSpaceEventType.PINCH_START);
+          handler.setInputAction(function () { pauseOrbitForUser(); }, Cesium.ScreenSpaceEventType.WHEEL);
           handler.setInputAction(function (click) {
             var picked = viewer.scene.pick(click.position);
             if (Cesium.defined(picked) && picked.id && picked.id.id && picked.id.id !== 'capitain_user_gps') {
@@ -1019,10 +1653,12 @@
           state.ready = true;
           notifyBridge('onGlobeReady', { engine: 'cesiumjs', minAltMeters: MIN_ALT_METERS });
 
+          applyCalloutContent(state.callout);
           if (state.hasCameraCommand) {
-            flyCameraCesium(state.lat, state.lon, state.altMeters, state.pitchDeg, 1.0);
+            var initCountry = Boolean(state.highlight && state.highlight.code && !NON_COUNTRY_CODES[String(state.highlight.code).toUpperCase()]);
+            flyCameraCesium(state.lat, state.lon, state.altMeters, state.pitchDeg, 1.0, initCountry, initCountry);
           } else {
-            flyCameraCesium(state.lat, state.lon, state.altMeters, state.pitchDeg, 0.0);
+            flyCameraCesium(state.lat, state.lon, state.altMeters, state.pitchDeg, 0.0, false, false);
           }
           loadCountriesGeoJson();
           renderEntitiesOnCesium(state.entities);
@@ -1168,21 +1804,32 @@
             }
           }
 
-          // Highlight active country
+          // Highlight active country in glowing amber-gold
           if (state.highlight) {
             var feat = findCountryFeature(state.highlight);
             if (feat) {
               drawFeature(
                 feat,
                 cx, cy, r, curLat, curLon,
-                'rgba(92, 225, 255, 0.34)',
-                '#5ce1ff',
-                2.2
+                'rgba(255, 168, 56, 0.28)',
+                '#ffb84d',
+                2.8
               );
             }
           }
 
           ctx.restore();
+
+          if (state.callout && state.callout.active) {
+            var cp = project(safeNum(state.callout.lat, 0), safeNum(state.callout.lon, 0), cx, cy, r, curLat, curLon);
+            if (cp) {
+              positionCalloutAtScreen(cp.x, cp.y);
+            } else {
+              hideCalloutOverlay();
+            }
+          } else {
+            hideCalloutOverlay();
+          }
 
           for (var i = 0; i < state.entities.length; i++) {
             var e = state.entities[i];
@@ -1222,9 +1869,120 @@
           state.lat = Math.max(-85, Math.min(85, safeNum(lat, 20)));
           state.lon = Math.max(-180, Math.min(180, safeNum(lon, -15)));
           state.altMeters = clampAlt(altMeters);
-          state.pitchDeg = safeNum(pitchDeg, -62);
+          state.pitchDeg = safeNum(pitchDeg, -44);
           if (styleName) applyStyle(String(styleName));
-          flyCameraCesium(state.lat, state.lon, state.altMeters, state.pitchDeg, durationSec || 0.95);
+          flyCameraCesium(state.lat, state.lon, state.altMeters, state.pitchDeg, durationSec || 0.95, false, false);
+        },
+        flyFromSpaceToCountry: function (lat, lon, altMeters, pitchDeg, styleName, countryKey) {
+          state.hasCameraCommand = true;
+          state.lat = Math.max(-85, Math.min(85, safeNum(lat, 20)));
+          state.lon = Math.max(-180, Math.min(180, safeNum(lon, -15)));
+          state.altMeters = clampAlt(altMeters);
+          state.pitchDeg = safeNum(pitchDeg, -44);
+          if (styleName) applyStyle(String(styleName));
+          var key = String(countryKey || '').trim().toUpperCase();
+          var isCountry = Boolean(key && !NON_COUNTRY_CODES[key]);
+          if (isCountry && (!state.highlight || String(state.highlight.code || '').toUpperCase() !== key)) {
+            state.highlight = state.highlight || { code: key };
+          }
+          var focusKey = key || (state.lat.toFixed(2) + ',' + state.lon.toFixed(2));
+          var isNewCountry = focusKey !== orbit.lastFocusedKey;
+          orbit.lastFocusedKey = focusKey;
+          flyCameraCesium(state.lat, state.lon, state.altMeters, state.pitchDeg, 2.35, isNewCountry && isCountry, isNewCountry && isCountry);
+        },
+        setCallout: function (calloutObj) {
+          state.callout = calloutObj || null;
+          lastCalloutPos.visible = false;
+          applyCalloutContent(state.callout);
+          if (viewer && !state.usingFallback) {
+            updateCalloutPositionCesium();
+            requestRenderNow();
+          }
+        },
+        setCameraMode: function (mode, trackedObj) {
+          var safeMode = ['COUNTRY_ORBIT', 'FLIGHTS_TRAFFIC', 'COCKPIT', 'FOLLOW_SATELLITE'].indexOf(mode) >= 0 ? mode : 'COUNTRY_ORBIT';
+          state.cameraMode = safeMode;
+          state.trackedEntityId = (trackedObj && trackedObj.id) ? String(trackedObj.id) : null;
+          if (!viewer || state.usingFallback || typeof window.Cesium === 'undefined') return;
+
+          if (safeMode === 'COUNTRY_ORBIT') {
+            clearOrbitalExtras();
+            renderEntitiesOnCesium(state.entities);
+            if (state.callout && state.callout.active) {
+              updateCalloutPositionCesium();
+            }
+            if (state.isSpeaking && !orbit.userPaused && orbit.isCountryLocked) {
+              startOrbit();
+            }
+            requestRenderNow();
+            return;
+          }
+
+          stopOrbit(true);
+          hideCalloutOverlay();
+          renderEntitiesOnCesium(state.entities);
+
+          if (safeMode === 'FLIGHTS_TRAFFIC') {
+            var targetCenter = Cesium.Cartesian3.fromDegrees(state.lon, state.lat, 0);
+            viewer.camera.flyToBoundingSphere(new Cesium.BoundingSphere(targetCenter, 0), {
+              offset: new Cesium.HeadingPitchRange(Cesium.Math.toRadians(0), Cesium.Math.toRadians(-52), Math.max(45000, Math.min(state.altMeters, 340000))),
+              duration: 1.5,
+              easingFunction: Cesium.EasingFunction.CUBIC_IN_OUT
+            });
+            requestRenderNow();
+            return;
+          }
+
+          if (safeMode === 'COCKPIT' && trackedObj) {
+            var fLat = Math.max(-85, Math.min(85, safeNum(trackedObj.lat, state.lat)));
+            var fLon = Math.max(-180, Math.min(180, safeNum(trackedObj.lon, state.lon)));
+            var fAltM = Math.max(300, safeNum(trackedObj.altKm, 0.35) * 1000);
+            var fHdg = safeNum(trackedObj.headingDeg, 180);
+            try {
+              viewer.camera.flyTo({
+                destination: Cesium.Cartesian3.fromDegrees(fLon, fLat, fAltM),
+                orientation: {
+                  heading: Cesium.Math.toRadians(fHdg),
+                  pitch: Cesium.Math.toRadians(-11),
+                  roll: 0.0
+                },
+                duration: 1.6,
+                easingFunction: Cesium.EasingFunction.CUBIC_IN_OUT
+              });
+            } catch (e) {}
+            requestRenderNow();
+            return;
+          }
+
+          if (safeMode === 'FOLLOW_SATELLITE' && trackedObj) {
+            clearOrbitalExtras();
+            if (Array.isArray(trackedObj.orbitTrack) && trackedObj.orbitTrack.length >= 2) {
+              renderOrbitTrack(trackedObj.orbitTrack, '#5ce1ff');
+            }
+            renderProceduralSatellite3D(trackedObj);
+            var sLat = Math.max(-85, Math.min(85, safeNum(trackedObj.lat, 0)));
+            var sLon = Math.max(-180, Math.min(180, safeNum(trackedObj.lon, 0)));
+            var sAltM = Math.max(250000, safeNum(trackedObj.altKm, 408) * 1000);
+            var sHdgRad = Cesium.Math.toRadians(safeNum(trackedObj.headingDeg, 51));
+            var satPos = Cesium.Cartesian3.fromDegrees(sLon, sLat, sAltM);
+            viewer.camera.flyToBoundingSphere(new Cesium.BoundingSphere(satPos, 95), {
+              offset: new Cesium.HeadingPitchRange(sHdgRad, Cesium.Math.toRadians(-24), 460),
+              duration: 2.0,
+              easingFunction: Cesium.EasingFunction.CUBIC_IN_OUT
+            });
+            requestRenderNow();
+          }
+        },
+        setSpeaking: function (speaking) {
+          var next = Boolean(speaking);
+          state.isSpeaking = next;
+          if (next) {
+            if (state.cameraMode === 'COUNTRY_ORBIT' && !orbit.flying && !orbit.userPaused && orbit.isCountryLocked && !state.usingFallback) {
+              startOrbit();
+            }
+          } else {
+            stopOrbit(true);
+          }
         },
         highlightRegion: function (regionObj) {
           state.highlight = regionObj || null;

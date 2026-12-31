@@ -48,7 +48,8 @@ object GodsEyeCameraPipeline {
         region: GeoRegion,
         text: String,
         previousRegionCode: String? = null,
-        isCoverIntro: Boolean = false
+        isCoverIntro: Boolean = false,
+        lockedRegion: Boolean = false
     ): List<CameraPipelineStep> {
         val norm = GeoCatalog.normalize(text)
         val explicitZoom = GeoCatalog.inferZoomLevelFromText(text)
@@ -78,6 +79,15 @@ object GodsEyeCameraPipeline {
                         CameraPipelineStep(GodsEyeZoomLevel.DETAIL, 900L, "Detalle nítido seguro")
                     )
                 }
+            }
+        }
+
+        // When locked to a requested country, stay focused on that country (Cesium handles the space fly-in).
+        if (lockedRegion && region.code != "WORLD") {
+            return if (isCoverIntro) {
+                listOf(CameraPipelineStep(GodsEyeZoomLevel.CONTEXT, 0L, "Foco en ${region.name}"))
+            } else {
+                emptyList()
             }
         }
 
