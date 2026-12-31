@@ -845,7 +845,7 @@
             requestRenderMode: true,
             maximumRenderTimeChange: Number.POSITIVE_INFINITY,
             orderIndependentTranslucency: false,
-            useBrowserRecommendedResolution: true,
+            useBrowserRecommendedResolution: false,
             contextOptions: {
               webgl: {
                 alpha: false,
@@ -854,6 +854,7 @@
               }
             }
           });
+          viewer.resolutionScale = Math.min(1, 2 / (window.devicePixelRatio || 1));
 
           // Inspect active WebGL context & listen for context loss on Android GPUs (e.g. Mali/Adreno).
           try {
