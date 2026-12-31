@@ -12,6 +12,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.CapitainApp
+import com.example.brain.ActionLatencyTracker
 import com.example.brain.CapitainMood
 import com.example.brain.DeterministicMatch
 import com.example.brain.DeterministicRouter
@@ -259,7 +260,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
 
     private var activeJob: Job? = null
     private var auraFadeJob: Job? = null
-    private var progressSpeechJob: Job? = null
+    @Volatile private var progressSpeechJob: Job? = null
     private var focusJob: Job? = null
     private var stopwatchJob: Job? = null
     private var cameraPipelineJob: Job? = null
@@ -816,11 +817,20 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                 phase = if (needsAura) "buscando" else "razonando",
                 startedAtMillis = System.currentTimeMillis()
             )
+            val turnStartMs = System.currentTimeMillis()
             _uiState.value = _uiState.value.copy(
                 presenceMode = PresenceMode.WORKING,
-                aura = if (needsAura) AuraState(AuraPhase.SEARCHING, 0.14f, "Jefe, estoy en eso...") else AuraState()
+                aura = if (needsAura) AuraState(AuraPhase.SEARCHING, 0.14f, input.take(40)) else AuraState()
             )
-            if (needsAura) startProgressNarration()
+            if (actor != "SILENT") {
+                startProgressNarration(
+                    actionKey = "ai_turn",
+                    userQuery = input,
+                    statusProvider = {
+                        "fase=${researchTelemetry.phase}, fuentes=${researchTelemetry.sourcesFound}, páginas=${researchTelemetry.pagesExtracted}, tiempo=${researchTelemetry.elapsedSeconds()}s"
+                    }
+                )
+            }
 
             val snap = shizuku.refreshState()
             val consentedIds = repository.getAcceptedConsentIds()
@@ -889,6 +899,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                     tools = toolsSchema,
                     preferredModel = _uiState.value.settings.preferredModel,
                     onStreamDelta = { delta ->
+                        cancelProgressNarration()
                         _uiState.value = _uiState.value.copy(streamingDraft = _uiState.value.streamingDraft + delta)
                         if (allowStreamVoice && round == 0 && !silenceVoiceAfterTool) {
                             sentenceBuf.append(delta)
@@ -933,7 +944,9 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                             break
                         }
                         if (streamVoiceStarted) {
-                            voice.stopSpeaking()
+                            // Let the model's pre-tool spoken phrase finish naturally without calling stopSpeaking().
+                            flushCompletedSentences(forceAll = true)
+                            voice.endStreamSpeech()
                             streamVoiceStarted = false
                             streamSentencesEmitted = 0
                         }
@@ -965,7 +978,8 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                             coroutineScope {
                                 completion.toolCalls.map { call ->
                                     async(Dispatchers.IO) {
-                                        call to toolBus.execute(
+                                        val toolStart = System.currentTimeMillis()
+                                        val res = toolBus.execute(
                                             toolName = call.name,
                                             argsJson = call.argumentsJson,
                                             actor = actor,
@@ -975,20 +989,30 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                                                 openInAppWindow(target, title, kind, autoPlay)
                                             }
                                         )
+                                        ActionLatencyTracker.record("tool:${call.name}", System.currentTimeMillis() - toolStart)
+                                        call to res
                                     }
                                 }.awaitAll()
                             }
                         } else {
                             completion.toolCalls.map { call ->
                                 val isWebOp = call.name == "web_search" || call.name == "web_extract"
-                                if (call.name in setOf("open_in_app_window", "launch_app", "media_control")) {
+                                val isMediaLaunch = call.name in setOf("open_in_app_window", "launch_app", "media_control")
+                                if (isMediaLaunch) {
                                     silenceVoiceAfterTool = true
                                     silenceAllVoiceForLaunchOrPlayback()
+                                } else if (actor != "SILENT" && completion.text.isBlank()) {
+                                    startProgressNarration(
+                                        actionKey = "tool:${call.name}",
+                                        userQuery = input,
+                                        statusProvider = { "herramienta=${call.name}, fase=${researchTelemetry.phase}, fuentes=${researchTelemetry.sourcesFound}" }
+                                    )
                                 }
                                 _uiState.value = _uiState.value.copy(
                                     aura = if (isWebOp) AuraState(AuraPhase.SEARCHING, 0.2f, "Consultando fuentes web")
                                     else AuraState(AuraPhase.LOADING, 0.5f, "Ejecutando ${call.name}")
                                 )
+                                val toolStart = System.currentTimeMillis()
                                 val execResult = toolBus.execute(
                                     toolName = call.name,
                                     argsJson = call.argumentsJson,
@@ -1003,6 +1027,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                                         openInAppWindow(target, title, kind, autoPlay)
                                     }
                                 )
+                                ActionLatencyTracker.record("tool:${call.name}", System.currentTimeMillis() - toolStart)
                                 call to execResult
                             }
                         }
@@ -1085,6 +1110,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
             }
 
             cancelProgressNarration()
+            ActionLatencyTracker.record("ai_turn", System.currentTimeMillis() - turnStartMs)
             if (finalText.isBlank()) finalText = "Listo, jefe."
             applyDynamicMood(input = input, isSuccess = true)
             repository.addEpisode(input, finalText, activeModel, collectedSources.distinctBy { it.second }.take(6))
@@ -1117,15 +1143,21 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
             phase = "buscando",
             startedAtMillis = System.currentTimeMillis()
         )
+        val scrapeStartMs = System.currentTimeMillis()
         _uiState.value = _uiState.value.copy(
             presenceMode = PresenceMode.WORKING,
-            aura = AuraState(AuraPhase.SEARCHING, 0.15f, "Jefe, buscando fuentes...")
+            aura = AuraState(AuraPhase.SEARCHING, 0.15f, query.take(40))
         )
-        startProgressNarration()
+        startProgressNarration(
+            actionKey = "direct_scrape",
+            userQuery = query,
+            statusProvider = { "fase=${researchTelemetry.phase}, fuentes=${researchTelemetry.sourcesFound}, tiempo=${researchTelemetry.elapsedSeconds()}s" }
+        )
         val res = scraper.search(query, maxResults = 6) { p, label ->
             researchTelemetry = researchTelemetry.copy(phase = label)
             _uiState.value = _uiState.value.copy(aura = AuraState(AuraPhase.LOADING, p, label))
         }
+        ActionLatencyTracker.record("direct_scrape", System.currentTimeMillis() - scrapeStartMs)
         researchTelemetry = researchTelemetry.copy(
             sourcesFound = res.results.size,
             imagesFound = res.results.count { it.imageUrl.startsWith("https://") },
@@ -2641,10 +2673,11 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
         actor: String,
         initialZoom: GodsEyeZoomLevel = if (region.code == "WORLD") GodsEyeZoomLevel.GLOBAL else GodsEyeZoomLevel.CONTEXT
     ) {
+        val godsEyeStartMs = System.currentTimeMillis()
         val styleUrlName = GeoCatalog.inferStyleUrlName(query)
         _uiState.value = _uiState.value.copy(
             presenceMode = PresenceMode.WORKING,
-            aura = AuraState(AuraPhase.SEARCHING, 0.18f, "Iniciando protocolo God's Eye · ${region.name}")
+            aura = AuraState(AuraPhase.SEARCHING, 0.18f, "God's Eye · ${region.name}")
         )
         val seedState = GodsEyeState(
             active = true,
@@ -2675,6 +2708,19 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
             ),
             godsEyeState = seedState
         )
+        if (actor != "SILENT") {
+            startProgressNarration(
+                actionKey = "godseye_report",
+                userQuery = query,
+                allowWhileReportOpen = true,
+                statusProvider = {
+                    val g = _uiState.value.activeReport?.godsEyeState
+                    val okCount = g?.layerStatuses?.values?.count { it.ok } ?: 0
+                    val entCount = g?.entities?.size ?: 0
+                    "God's Eye región=${region.name}, capas=${layers.size}, activas=$okCount, entidades=$entCount"
+                }
+            )
+        }
         val searchQuery = if (region.code == "WORLD") {
             "noticias mundiales de hoy panorama global"
         } else {
@@ -2764,6 +2810,8 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                 )
             )
         }
+        cancelProgressNarration()
+        ActionLatencyTracker.record("godseye_report", System.currentTimeMillis() - godsEyeStartMs)
         finishAura(AuraPhase.DONE, "God's Eye listo")
     }
 
@@ -2968,27 +3016,36 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun startProgressNarration() {
+    private fun startProgressNarration(
+        actionKey: String,
+        userQuery: String,
+        allowWhileReportOpen: Boolean = false,
+        statusProvider: () -> String
+    ) {
         cancelProgressNarration()
+        val announceUpfront = ActionLatencyTracker.shouldAnnounceUpfront(actionKey)
         progressSpeechJob = viewModelScope.launch {
-            var tick = 1
-            voice.speakQuickStatus("Jefe, estoy en eso. Te reporto cada cinco segundos.")
-            while (true) {
-                delay(5000L)
-                if (_uiState.value.presenceMode != PresenceMode.WORKING || _uiState.value.activeReport != null) {
-                    break
-                }
-                val line = PersonalityEngine.progressUpdateLine(
-                    telemetry = researchTelemetry,
-                    tickNumber = tick,
-                    mood = _uiState.value.mood
-                )
-                tick++
-                _uiState.value = _uiState.value.copy(
-                    aura = _uiState.value.aura.copy(statusText = line)
-                )
-                voice.speakQuickStatus(line)
+            if (!announceUpfront) {
+                delay(ActionLatencyTracker.SILENCE_WAIT_MS)
             }
+            if (_uiState.value.presenceMode != PresenceMode.WORKING) return@launch
+            if (!allowWhileReportOpen && _uiState.value.activeReport != null) return@launch
+            if (voice.isSpeaking.value) return@launch
+            val token = tokenStore.getToken().orEmpty()
+            if (token.isBlank()) return@launch
+            val line = openRouter.generateQuickStatusPhrase(
+                token = token,
+                userRequest = userQuery,
+                liveState = statusProvider(),
+                preferredModel = _uiState.value.settings.preferredModel
+            ) ?: return@launch
+            if (_uiState.value.presenceMode != PresenceMode.WORKING) return@launch
+            if (!allowWhileReportOpen && _uiState.value.activeReport != null) return@launch
+            if (voice.isSpeaking.value) return@launch
+            _uiState.value = _uiState.value.copy(
+                aura = _uiState.value.aura.copy(statusText = line)
+            )
+            voice.speakQuickStatus(line)
         }
     }
 

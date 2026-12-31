@@ -11,7 +11,10 @@ import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.min
 
 data class TokenValidationResult(
@@ -373,6 +376,78 @@ class OpenRouterClient {
         executeFailoverChain(token, candidates, messages, tools, onStreamDelta)
     }
 
+    /**
+     * Generates a single short status phrase in Spanish directly from the model based on
+     * the user request and live state. Returns `null` if unavailable (never fabricates canned text).
+     */
+    suspend fun generateQuickStatusPhrase(
+        token: String,
+        userRequest: String,
+        liveState: String,
+        preferredModel: String = ""
+    ): String? = withContext(Dispatchers.IO) {
+        val cleanToken = token.trim()
+        if (cleanToken.isBlank()) return@withContext null
+        val candidates = buildRankedCandidates(
+            requireTools = false,
+            requireVision = false,
+            preferredModel = preferredModel
+        ).take(2)
+        if (candidates.isEmpty()) return@withContext null
+
+        val messages = JSONArray()
+            .put(
+                JSONObject()
+                    .put("role", "system")
+                    .put(
+                        "content",
+                        "Eres C.A.P.I.T.A.I.N. Responde únicamente con UNA frase corta y natural en español (máximo 12 palabras), sin emojis ni comillas ni markdown, informando al usuario qué estás revisando ahora según su petición y el estado real."
+                    )
+            )
+            .put(
+                JSONObject()
+                    .put("role", "user")
+                    .put("content", "Petición: ${userRequest.take(120)}\nEstado real: ${liveState.take(180)}")
+            )
+
+        for (model in candidates) {
+            val payload = JSONObject()
+                .put("model", model)
+                .put("messages", messages)
+                .put("stream", false)
+                .put("max_tokens", 45)
+                .put("temperature", 0.3)
+            val request = Request.Builder()
+                .url(CHAT_COMPLETIONS_URL)
+                .header("Authorization", "Bearer $cleanToken")
+                .header("Content-Type", "application/json")
+                .header("HTTP-Referer", APP_REFERER)
+                .header("X-Title", APP_TITLE)
+                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            val text = runCatching {
+                quickStatusClient.newCall(request).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val body = resp.body?.string().orEmpty()
+                    val json = JSONObject(body)
+                    val content = json.optJSONArray("choices")
+                        ?.optJSONObject(0)
+                        ?.optJSONObject("message")
+                        ?.optString("content")
+                        .orEmpty()
+                        .replace(Regex("""\s+"""), " ")
+                        .trim()
+                        .trim('"', '“', '”', '«', '»')
+                    content.takeIf { it.isNotBlank() && it.length <= 140 }
+                }
+            }.getOrNull()
+            if (!text.isNullOrBlank()) {
+                return@withContext text
+            }
+        }
+        null
+    }
+
     private fun buildRankedCandidates(
         requireTools: Boolean,
         requireVision: Boolean,
@@ -582,9 +657,20 @@ class OpenRouterClient {
 
         val start = System.currentTimeMillis()
         var emittedAnyDelta = false
-        return runCatching {
-            client.newCall(request).execute().use { response ->
+        val receivedFirstChunk = AtomicBoolean(false)
+        val timedOutFirstChunk = AtomicBoolean(false)
+        val call = client.newCall(request)
+        val firstChunkWatchdog = firstChunkScheduler.schedule({
+            if (!receivedFirstChunk.get()) {
+                timedOutFirstChunk.set(true)
+                call.cancel()
+            }
+        }, FIRST_CHUNK_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+
+        return try {
+            call.execute().use { response ->
                 if (!response.isSuccessful) {
+                    firstChunkWatchdog.cancel(false)
                     val body = response.body?.string().orEmpty()
                     val retryHdr = response.header("Retry-After")
                     val rawMsg = extractErrorMessage(body, response.code)
@@ -609,11 +695,17 @@ class OpenRouterClient {
                         val delta = choice.optJSONObject("delta") ?: continue
                         val contentChunk = delta.optString("content", "")
                         if (contentChunk.isNotEmpty() && contentChunk != "null") {
+                            if (receivedFirstChunk.compareAndSet(false, true)) {
+                                firstChunkWatchdog.cancel(false)
+                            }
                             textBuilder.append(contentChunk)
                             emittedAnyDelta = true
                             onStreamDelta(contentChunk)
                         }
                         val toolChunks = delta.optJSONArray("tool_calls") ?: continue
+                        if (toolChunks.length() > 0 && receivedFirstChunk.compareAndSet(false, true)) {
+                            firstChunkWatchdog.cancel(false)
+                        }
                         for (i in 0 until toolChunks.length()) {
                             val chunk = toolChunks.optJSONObject(i) ?: continue
                             val idx = chunk.optInt("index", i)
@@ -650,12 +742,17 @@ class OpenRouterClient {
                     )
                 )
             }
-        }.getOrElse { error ->
-            if (emittedAnyDelta) {
-                OpenRouterOutcome.Failure(0, "Conexión interrumpida durante streaming: ${error.message}")
-            } else {
-                OpenRouterOutcome.Failure(0, error.message ?: "Error de conexión")
+        } catch (error: Throwable) {
+            when {
+                timedOutFirstChunk.get() ->
+                    OpenRouterOutcome.Failure(0, "Sin respuesta del modelo en 5s")
+                emittedAnyDelta ->
+                    OpenRouterOutcome.Failure(0, "Conexión interrumpida durante streaming: ${error.message}")
+                else ->
+                    OpenRouterOutcome.Failure(0, error.message ?: "Error de conexión")
             }
+        } finally {
+            firstChunkWatchdog.cancel(false)
         }
     }
 
@@ -680,7 +777,16 @@ class OpenRouterClient {
         private const val APP_TITLE = "C.A.P.I.T.A.I.N."
         private const val CATALOG_TTL_MS = 6 * 60 * 60_000L
         private const val MAX_FAILOVER_ATTEMPTS = 5
+        private const val FIRST_CHUNK_TIMEOUT_MS = 5_000L
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val quickStatusClient: OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(2, TimeUnit.SECONDS)
+            .readTimeout(3500, TimeUnit.MILLISECONDS)
+            .writeTimeout(2, TimeUnit.SECONDS)
+            .build()
+        private val firstChunkScheduler: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "openrouter-first-chunk").apply { isDaemon = true }
+        }
 
         val MODEL_FAILOVER_POOL = listOf(
             "openrouter/free",

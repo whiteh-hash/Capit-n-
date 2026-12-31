@@ -117,9 +117,9 @@ class KokoroTtsClient(private val cacheDir: File) {
     @Volatile private var lastEndpointKey: String = ""
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(3, TimeUnit.SECONDS)
-        .readTimeout(7, TimeUnit.SECONDS)
-        .writeTimeout(6, TimeUnit.SECONDS)
+        .connectTimeout(1500, TimeUnit.MILLISECONDS)
+        .readTimeout(1500, TimeUnit.MILLISECONDS)
+        .writeTimeout(1500, TimeUnit.MILLISECONDS)
         .retryOnConnectionFailure(true)
         .build()
 

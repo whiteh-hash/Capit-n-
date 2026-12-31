@@ -702,7 +702,7 @@ class VoiceEngine(private val context: Context) {
                         kokoroClient.synthesize(beat.spokenText, config, rate)
                     } ?: run {
                         kokoroClient.cancelActive()
-                        KokoroSynthesisResult.Failure("Timeout rápido en primer beat (>4s)")
+                        KokoroSynthesisResult.Failure("Timeout rápido en primer beat (>1.5s)")
                     }
                 }
                 if (mediaSilenceActive || sessionId != activeSessionId) {
@@ -1249,6 +1249,6 @@ class VoiceEngine(private val context: Context) {
     }
 
     companion object {
-        private const val FIRST_BEAT_KOKORO_TIMEOUT_MS = 4_000L
+        private const val FIRST_BEAT_KOKORO_TIMEOUT_MS = 1_500L
     }
 }

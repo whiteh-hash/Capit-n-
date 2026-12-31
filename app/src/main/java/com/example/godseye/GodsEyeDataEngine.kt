@@ -423,36 +423,61 @@ class GodsEyeDataEngine(cacheDir: File? = null) {
         val body = httpGet(url)
         val arr = JSONArray(body)
         val out = mutableListOf<GodsEyeEntity>()
+        val nowMs = System.currentTimeMillis()
         val count = minOf(arr.length(), 24)
         for (i in 0 until count) {
             val obj = arr.optJSONObject(i) ?: continue
             val name = obj.optString("OBJECT_NAME").trim().ifBlank { "STATION" }
             val norad = obj.optString("NORAD_CAT_ID").trim()
-            val incDeg = obj.optDouble("INCLINATION", 51.6)
-            val raanDeg = obj.optDouble("RA_OF_ASC_NODE", 0.0)
-            val meanAnom = obj.optDouble("MEAN_ANOMALY", 0.0)
-            val epoch = obj.optString("EPOCH")
+            val epoch = obj.optString("EPOCH").trim()
+            val meanMotion = obj.optDouble("MEAN_MOTION", Double.NaN)
+            val ecc = obj.optDouble("ECCENTRICITY", Double.NaN)
+            val incDeg = obj.optDouble("INCLINATION", Double.NaN)
+            val raanDeg = obj.optDouble("RA_OF_ASC_NODE", Double.NaN)
+            val argPericenterDeg = obj.optDouble("ARG_OF_PERICENTER", Double.NaN)
+            val meanAnom = obj.optDouble("MEAN_ANOMALY", Double.NaN)
+            val bstar = obj.optDouble("BSTAR", Double.NaN)
 
-            // Approximate sub-satellite ground point from GP elements for live map framing.
-            val phaseRad = Math.toRadians((meanAnom + (System.currentTimeMillis() / 15_000L) % 360))
-            val approxLat = (incDeg * sin(phaseRad)).coerceIn(-78.0, 78.0)
-            val rawLon = ((raanDeg + meanAnom - (System.currentTimeMillis() / 240_000L) % 360) % 360.0)
-            val approxLon = if (rawLon > 180.0) rawLon - 360.0 else if (rawLon < -180.0) rawLon + 360.0 else rawLon
+            if (epoch.isBlank() ||
+                !meanMotion.isFinite() || !ecc.isFinite() || !incDeg.isFinite() ||
+                !raanDeg.isFinite() || !argPericenterDeg.isFinite() ||
+                !meanAnom.isFinite() || !bstar.isFinite()
+            ) {
+                continue
+            }
+
+            val pos = Sgp4Propagator.propagateAt(
+                GpElements(
+                    epochIso = epoch,
+                    meanMotionRevPerDay = meanMotion,
+                    eccentricity = ecc,
+                    inclinationDeg = incDeg,
+                    raanDeg = raanDeg,
+                    argPericenterDeg = argPericenterDeg,
+                    meanAnomalyDeg = meanAnom,
+                    bstar = bstar
+                ),
+                nowMs
+            ) ?: continue
 
             out += GodsEyeEntity(
                 id = "cel_$norad",
                 layer = GodsEyeLayer.SATELLITES,
                 label = name.take(18),
-                detail = "NORAD $norad · Inc ${"%.1f".format(java.util.Locale.US, incDeg)}° · Época ${epoch.take(16)}",
-                lat = approxLat,
-                lon = approxLon,
-                altitudeKm = 408.0,
+                detail = "NORAD $norad · SGP4 ${"%.0f".format(java.util.Locale.US, pos.altitudeKm)} km · ${"%.2f".format(java.util.Locale.US, pos.speedKmPerSec)} km/s · Época ${epoch.take(16)}",
+                lat = pos.latDeg,
+                lon = pos.lonDeg,
+                altitudeKm = pos.altitudeKm,
                 sourceName = "CelesTrak",
                 sourceUrl = "https://celestrak.org/NORAD/elements/gp.php?CATNR=$norad&FORMAT=TLE",
-                magnitudeOrSpeed = "LEO · ~${"%.1f".format(java.util.Locale.US, incDeg)}°"
+                magnitudeOrSpeed = "${"%.0f".format(java.util.Locale.US, pos.altitudeKm)} km · ${"%.1f".format(java.util.Locale.US, incDeg)}°"
             )
         }
-        return out to "${out.size} estaciones orbitales (CelesTrak)"
+        return if (out.isEmpty()) {
+            emptyList<GodsEyeEntity>() to "Capa de satélites oculta (sin propagación SGP4 válida)"
+        } else {
+            out to "${out.size} estaciones orbitales (CelesTrak · SGP4)"
+        }
     }
 
     /**

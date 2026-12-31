@@ -108,44 +108,4 @@ object PersonalityEngine {
             else -> CapitainMood.NEUTRAL
         }
     }
-
-    fun progressUpdateLine(
-        telemetry: ResearchTelemetry,
-        tickNumber: Int,
-        mood: CapitainMood
-    ): String {
-        val elapsed = telemetry.elapsedSeconds()
-        val topic = telemetry.query.take(36).ifBlank { "tu consulta" }
-        val latestTitle = telemetry.latestSourceTitle.take(44)
-        return when {
-            telemetry.sourcesFound == 0 && telemetry.phase.contains("extrayendo", true) -> when (tickNumber % 2) {
-                0 -> "Llevo $elapsed segundos extrayendo datos clave sobre $topic."
-                else -> "Procesando contenido directo sobre $topic, dame un segundo más."
-            }
-            telemetry.sourcesFound == 0 -> when (tickNumber % 4) {
-                1 -> "Estoy en eso. Llevo $elapsed segundos rastreando fuentes reales sobre $topic."
-                2 -> "Consultando motores web sin relleno. Ya casi encuentro referencias sólidas."
-                3 -> if (mood == CapitainMood.WITTY) {
-                    "La web está un poco tímida hoy, pero sigo escarbando datos sobre $topic."
-                } else {
-                    "Un momento más: sigo contrastando enlaces confiables para el resumen."
-                }
-                else -> "Avanzando sobre $topic ($elapsed s). Verifico fuentes activas."
-            }
-            telemetry.pagesExtracted > 0 -> when (tickNumber % 2) {
-                0 -> "Actualización ($elapsed s): procesé ${telemetry.pagesExtracted} páginas de ${telemetry.sourcesFound} fuentes y ${telemetry.imagesFound} imágenes."
-                else -> "Ya tengo lectura completa de ${telemetry.pagesExtracted} fuentes. Cerrando la síntesis."
-            }
-            latestTitle.isNotBlank() && tickNumber % 2 == 0 ->
-                "Revisando '$latestTitle'. Van ${telemetry.sourcesFound} fuentes y ${telemetry.imagesFound} imágenes localizadas."
-            telemetry.phase.contains("sintetizando", true) || telemetry.phase.contains("modelo", true) -> when (tickNumber % 2) {
-                0 -> "Ya reuní ${telemetry.sourcesFound} fuentes reales. Estoy redactando la síntesis final."
-                else -> "Listo el material base (${telemetry.sourcesFound} fuentes). Puliendo el resultado."
-            }
-            else -> when (tickNumber % 2) {
-                0 -> "Llevo $elapsed segundos: ${telemetry.sourcesFound} fuentes y ${telemetry.imagesFound} imágenes listas. Casi termino."
-                else -> "Buen avance ($elapsed s) con ${telemetry.sourcesFound} referencias verificadas."
-            }
-        }
-    }
 }
