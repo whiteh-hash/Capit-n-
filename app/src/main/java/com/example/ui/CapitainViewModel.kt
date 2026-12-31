@@ -93,8 +93,10 @@ import com.example.ui.windows.InAppWindowKind
 import com.example.voice.CapitainVoiceService
 import com.example.voice.KokoroConfig
 import com.example.voice.VoiceOption
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -103,6 +105,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -953,30 +956,57 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                         messages.put(assistantMsg)
 
                         var haltedForConfirmation = false
-                        for (call in completion.toolCalls) {
-                            val isWebOp = call.name == "web_search" || call.name == "web_extract"
-                            if (call.name in setOf("open_in_app_window", "launch_app", "media_control")) {
-                                silenceVoiceAfterTool = true
-                                silenceAllVoiceForLaunchOrPlayback()
-                            }
+                        val canParallelize = completion.toolCalls.size > 1 &&
+                            completion.toolCalls.all { it.name in PARALLEL_READ_ONLY_TOOLS }
+                        val batchResults = if (canParallelize) {
                             _uiState.value = _uiState.value.copy(
-                                aura = if (isWebOp) AuraState(AuraPhase.SEARCHING, 0.2f, "Consultando fuentes web")
-                                else AuraState(AuraPhase.LOADING, 0.5f, "Ejecutando ${call.name}")
+                                aura = AuraState(AuraPhase.SEARCHING, 0.35f, "Consultando ${completion.toolCalls.size} herramientas en paralelo")
                             )
-                            val result = toolBus.execute(
-                                toolName = call.name,
-                                argsJson = call.argumentsJson,
-                                actor = actor,
-                                modelUsed = activeModel,
-                                onProgress = { progress, label ->
-                                    if (isWebOp) {
-                                        _uiState.value = _uiState.value.copy(aura = AuraState(AuraPhase.LOADING, progress, label))
+                            coroutineScope {
+                                completion.toolCalls.map { call ->
+                                    async(Dispatchers.IO) {
+                                        call to toolBus.execute(
+                                            toolName = call.name,
+                                            argsJson = call.argumentsJson,
+                                            actor = actor,
+                                            modelUsed = activeModel,
+                                            onProgress = { _, _ -> },
+                                            onOpenWindow = { target, title, kind, autoPlay ->
+                                                openInAppWindow(target, title, kind, autoPlay)
+                                            }
+                                        )
                                     }
-                                },
-                                onOpenWindow = { target, title, kind, autoPlay ->
-                                    openInAppWindow(target, title, kind, autoPlay)
+                                }.awaitAll()
+                            }
+                        } else {
+                            completion.toolCalls.map { call ->
+                                val isWebOp = call.name == "web_search" || call.name == "web_extract"
+                                if (call.name in setOf("open_in_app_window", "launch_app", "media_control")) {
+                                    silenceVoiceAfterTool = true
+                                    silenceAllVoiceForLaunchOrPlayback()
                                 }
-                            )
+                                _uiState.value = _uiState.value.copy(
+                                    aura = if (isWebOp) AuraState(AuraPhase.SEARCHING, 0.2f, "Consultando fuentes web")
+                                    else AuraState(AuraPhase.LOADING, 0.5f, "Ejecutando ${call.name}")
+                                )
+                                val execResult = toolBus.execute(
+                                    toolName = call.name,
+                                    argsJson = call.argumentsJson,
+                                    actor = actor,
+                                    modelUsed = activeModel,
+                                    onProgress = { progress, label ->
+                                        if (isWebOp) {
+                                            _uiState.value = _uiState.value.copy(aura = AuraState(AuraPhase.LOADING, progress, label))
+                                        }
+                                    },
+                                    onOpenWindow = { target, title, kind, autoPlay ->
+                                        openInAppWindow(target, title, kind, autoPlay)
+                                    }
+                                )
+                                call to execResult
+                            }
+                        }
+                        for ((call, result) in batchResults) {
                             val toolContent = when (result) {
                                 is ToolExecutionResult.Completed -> {
                                     if (call.name == "web_search") {
@@ -2650,9 +2680,26 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
         } else {
             "noticias ${region.name} hoy"
         }
-        // Fetch live God's Eye telemetry and news sources in parallel to cut report latency in half.
+        // Fetch live God's Eye telemetry (publishing layers progressively) and news sources in parallel.
         val (bundle, searchRes) = coroutineScope {
-            val bundleDef = async { godsEyeEngine.fetchLayers(region, layers, forceRefresh = false) }
+            val bundleDef = async {
+                godsEyeEngine.fetchLayers(
+                    region = region,
+                    layers = layers,
+                    forceRefresh = false,
+                    onLayerReady = { status, entities ->
+                        if (entities.isNotEmpty() || status.ok) {
+                            updateCurrentGodsEye { st ->
+                                val kept = (st.entities.filterNot { it.layer == status.layer } + entities)
+                                st.copy(
+                                    entities = kept,
+                                    layerStatuses = st.layerStatuses + (status.layer to status)
+                                )
+                            }
+                        }
+                    }
+                )
+            }
             val searchDef = async { runCatching { scraper.search(searchQuery, maxResults = 4) }.getOrNull() }
             bundleDef.await() to searchDef.await()
         }
@@ -2694,7 +2741,12 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
             }
             val zones = GeoCatalog.findAllRegionsInText(allText)
             val keptRegion = current.godsEyeState?.region ?: liveState.region
-            val keptRevision = (current.godsEyeState?.targetRevision ?: 0) + 1
+            val regionChanged = current.godsEyeState?.region?.code != liveState.region.code
+            val keptRevision = if (regionChanged) {
+                (current.godsEyeState?.targetRevision ?: 0) + 1
+            } else {
+                current.godsEyeState?.targetRevision ?: liveState.targetRevision
+            }
             _uiState.value = _uiState.value.copy(
                 presenceMode = PresenceMode.IDLE,
                 activeReport = current.copy(
@@ -2777,11 +2829,11 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
         _uiState.value.activeReport?.godsEyeState
 
     private fun updateCurrentGodsEye(transform: (GodsEyeState) -> GodsEyeState) {
-        val report = _uiState.value.activeReport ?: return
-        val existing = report.godsEyeState ?: return
-        _uiState.value = _uiState.value.copy(
-            activeReport = report.copy(godsEyeState = transform(existing))
-        )
+        _uiState.update { current ->
+            val report = current.activeReport ?: return@update current
+            val existing = report.godsEyeState ?: return@update current
+            current.copy(activeReport = report.copy(godsEyeState = transform(existing)))
+        }
     }
 
     private fun refreshGodsEyeLayers(
@@ -3365,5 +3417,18 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
         mediaEngine.stopLocalAudio()
         voice.release()
         shizuku.release()
+    }
+
+    companion object {
+        private val PARALLEL_READ_ONLY_TOOLS = setOf(
+            "web_search", "web_extract", "get_weather", "list_tasks", "search_memory",
+            "get_calendar_events", "search_contacts", "read_recent_notifications",
+            "read_clipboard", "device_status", "environment_report", "list_installed_apps",
+            "workspace_list", "workspace_read", "workspace_search", "ubuntu_status",
+            "list_playbooks", "obtener_vuelos_cercanos", "obtener_satelites",
+            "obtener_sismos", "obtener_incendios", "leer_sensores_dispositivo",
+            "get_system_setting", "get_app_info", "get_foreground_app", "get_battery_info",
+            "get_system_telemetry", "list_running_tasks", "get_app_permissions"
+        )
     }
 }

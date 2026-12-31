@@ -108,9 +108,9 @@ private class ModelHealthRecord {
 
 class OpenRouterClient {
     private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
     private val healthMap = ConcurrentHashMap<String, ModelHealthRecord>()
@@ -679,7 +679,7 @@ class OpenRouterClient {
         private const val APP_REFERER = "https://capitain.local"
         private const val APP_TITLE = "C.A.P.I.T.A.I.N."
         private const val CATALOG_TTL_MS = 6 * 60 * 60_000L
-        private const val MAX_FAILOVER_ATTEMPTS = 8
+        private const val MAX_FAILOVER_ATTEMPTS = 5
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         val MODEL_FAILOVER_POOL = listOf(

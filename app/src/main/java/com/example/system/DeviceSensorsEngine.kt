@@ -156,7 +156,7 @@ class DeviceSensorsEngine(private val context: Context) : SensorEventListener {
         }
 
         var location: Location? = runCatching {
-            withTimeoutOrNull(4_500L) {
+            withTimeoutOrNull(1_200L) {
                 suspendCancellableCoroutine<Location?> { cont ->
                     fusedLocationClient.lastLocation
                         .addOnSuccessListener { loc -> if (cont.isActive) cont.resume(loc) }
@@ -168,7 +168,7 @@ class DeviceSensorsEngine(private val context: Context) : SensorEventListener {
         if (location == null || force || now - location.time > maxAgeMs) {
             val cts = CancellationTokenSource()
             val fresh = runCatching {
-                withTimeoutOrNull(6_000L) {
+                withTimeoutOrNull(3_000L) {
                     suspendCancellableCoroutine<Location?> { cont ->
                         cont.invokeOnCancellation { cts.cancel() }
                         fusedLocationClient.getCurrentLocation(priority, cts.token)

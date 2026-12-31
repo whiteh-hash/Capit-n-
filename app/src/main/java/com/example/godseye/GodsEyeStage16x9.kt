@@ -2,7 +2,6 @@ package com.example.godseye
 
 import android.annotation.SuppressLint
 import android.graphics.Color as AndroidColor
-import android.view.View
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -31,7 +30,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CloseFullscreen
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Refresh
@@ -43,11 +45,14 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -133,7 +138,9 @@ private class CapitainGlobeJsBridge(
     private val onReady: (String) -> Unit,
     private val onEntityTap: (String) -> Unit,
     private val onTerrainUpdate: (active: Boolean, imagery: Boolean, buildings: Boolean, reason: String, message: String) -> Unit,
-    private val onImageryUpdate: (label: String, reason: String, detail: String) -> Unit
+    private val onImageryUpdate: (label: String, reason: String, detail: String) -> Unit,
+    private val onGlErrorEvent: (level: String, message: String) -> Unit,
+    private val onDiagUpdate: (step: Int, label: String, glInfo: String, offItems: String) -> Unit
 ) {
     @JavascriptInterface
     fun onGlobeReady(payloadJson: String) {
@@ -173,6 +180,30 @@ private class CapitainGlobeJsBridge(
             onImageryUpdate(label, reason, detail)
         }
     }
+
+    @JavascriptInterface
+    fun onGlError(payloadJson: String) {
+        runCatching {
+            val obj = JSONObject(payloadJson)
+            val level = obj.optString("level", "ERROR")
+            val message = obj.optString("message", "Error WebGL/JS")
+            Log.e("CapitainGlobeGL", "[$level] $message")
+            onGlErrorEvent(level, message)
+        }
+    }
+
+    @JavascriptInterface
+    fun onDiagnosticStatus(payloadJson: String) {
+        runCatching {
+            val obj = JSONObject(payloadJson)
+            val step = obj.optInt("step", 0)
+            val label = obj.optString("label", "")
+            val glInfo = obj.optString("glInfo", "")
+            val offItems = obj.optString("offItems", "")
+            Log.i("CapitainGlobeDiag", "step=$step label=$label gl=$glInfo off=$offItems")
+            onDiagUpdate(step, label, glInfo, offItems)
+        }
+    }
 }
 
 /**
@@ -207,6 +238,21 @@ fun GodsEyeStage16x9(
     var terrainError by remember { mutableStateOf<String?>(null) }
     var imageryStatusLabel by remember { mutableStateOf("") }
     var reloadNonce by remember { mutableIntStateOf(0) }
+    var showDiagPanel by remember { mutableStateOf(false) }
+    var diagStep by remember { mutableIntStateOf(0) }
+    var diagStepLabel by remember { mutableStateOf("0/7 Base (WebGL1)") }
+    var diagGlInfo by remember { mutableStateOf("WebGL iniciando…") }
+    val diagLogs = remember { mutableStateListOf<String>() }
+
+    fun pushDiagLog(entry: String) {
+        val clean = entry.trim().take(260)
+        if (clean.isEmpty()) return
+        if (diagLogs.firstOrNull() == clean) return
+        diagLogs.add(0, clean)
+        while (diagLogs.size > 30) {
+            diagLogs.removeAt(diagLogs.lastIndex)
+        }
+    }
 
     val entitiesPayload = remember(state.entities, state.activeLayers) {
         val arr = JSONArray()
@@ -274,7 +320,17 @@ fun GodsEyeStage16x9(
         wv.evaluateJavascript("window.CapitainGlobe&&window.CapitainGlobe.setIonToken($quoted);", null)
     }
 
-    // Fly camera smoothly (allowed down to 500 m) & highlight active news country.
+    // Highlight active news country only when the region itself changes (avoid re-parsing GeoJSON on zoom/telemetry updates).
+    LaunchedEffect(highlightPayload, globeReady, webViewRef) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (!globeReady) return@LaunchedEffect
+        wv.evaluateJavascript(
+            "window.CapitainGlobe&&window.CapitainGlobe.highlightRegion($highlightPayload);",
+            null
+        )
+    }
+
+    // Fly camera smoothly (allowed down to 500 m) when target, zoom, or style changes.
     LaunchedEffect(
         state.region.code,
         state.region.lat,
@@ -292,10 +348,9 @@ fun GodsEyeStage16x9(
             it in setOf("normal", "crt", "nvg", "flir", "noir")
         } ?: "normal"
         wv.evaluateJavascript(
-            "window.CapitainGlobe&&window.CapitainGlobe.highlightRegion($highlightPayload);" +
-                "window.CapitainGlobe&&window.CapitainGlobe.focusCamera(" +
+            "window.CapitainGlobe&&window.CapitainGlobe.focusCamera(" +
                 "${state.region.lat},${state.region.lon},${state.safeAltitudeMeters}," +
-                "${state.zoomLevel.pitchDeg},'$safeStyle',1.7);",
+                "${state.zoomLevel.pitchDeg},'$safeStyle',0.95);",
             null
         )
     }
@@ -336,7 +391,6 @@ fun GodsEyeStage16x9(
             AndroidView(
                 factory = { ctx ->
                     WebView(ctx).apply {
-                        setLayerType(View.LAYER_TYPE_HARDWARE, null)
                         setBackgroundColor(AndroidColor.parseColor("#04060A"))
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
@@ -372,6 +426,18 @@ fun GodsEyeStage16x9(
                                     post {
                                         if (label.isNotBlank()) imageryStatusLabel = label
                                     }
+                                },
+                                onGlErrorEvent = { level, message ->
+                                    post {
+                                        pushDiagLog("[$level] $message")
+                                    }
+                                },
+                                onDiagUpdate = { step, label, glInfo, _ ->
+                                    post {
+                                        diagStep = step
+                                        if (label.isNotBlank()) diagStepLabel = label
+                                        if (glInfo.isNotBlank()) diagGlInfo = glInfo
+                                    }
                                 }
                             ),
                             "CapitainGlobeBridge"
@@ -384,10 +450,17 @@ fun GodsEyeStage16x9(
 
                             override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
                                 if (consoleMessage != null) {
-                                    val msg = "${consoleMessage.message()} (${consoleMessage.sourceId()}:${consoleMessage.lineNumber()})"
+                                    val src = consoleMessage.sourceId().substringAfterLast('/')
+                                    val msg = "${consoleMessage.message()} ($src:${consoleMessage.lineNumber()})"
                                     when (consoleMessage.messageLevel()) {
-                                        ConsoleMessage.MessageLevel.ERROR -> Log.e("CapitainGlobeJS", msg)
-                                        ConsoleMessage.MessageLevel.WARNING -> Log.w("CapitainGlobeJS", msg)
+                                        ConsoleMessage.MessageLevel.ERROR -> {
+                                            Log.e("CapitainGlobeJS", msg)
+                                            post { pushDiagLog("[JS ERR] $msg") }
+                                        }
+                                        ConsoleMessage.MessageLevel.WARNING -> {
+                                            Log.w("CapitainGlobeJS", msg)
+                                            post { pushDiagLog("[JS WARN] $msg") }
+                                        }
                                         else -> Log.d("CapitainGlobeJS", msg)
                                     }
                                 }
@@ -421,6 +494,9 @@ fun GodsEyeStage16x9(
                                 val url = request?.url?.toString().orEmpty()
                                 val status = errorResponse?.statusCode ?: -1
                                 Log.w("CapitainGlobeHTTP", "HTTP $status for $url")
+                                if (status >= 400) {
+                                    post { pushDiagLog("[HTTP $status] ${url.take(90)}") }
+                                }
                             }
 
                             override fun onReceivedError(
@@ -432,8 +508,10 @@ fun GodsEyeStage16x9(
                                 val desc = error?.description?.toString().orEmpty()
                                 if (request?.isForMainFrame == true) {
                                     loadError = desc.ifBlank { "No se pudo cargar el globo 3D CesiumJS" }
+                                    post { pushDiagLog("[FRAME ERR] $desc") }
                                 } else {
                                     Log.w("CapitainGlobeNet", "Subresource error ($desc) for $url")
+                                    post { pushDiagLog("[NET] $desc · ${url.take(70)}") }
                                 }
                             }
                         }
@@ -497,6 +575,149 @@ fun GodsEyeStage16x9(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                     )
+                }
+            }
+
+            // Diagnostic button (toggles panel & steps off atmosphere/layers one by one).
+            val diagTop = badgeTop + 26.dp
+            Surface(
+                onClick = {
+                    showDiagPanel = true
+                    webViewRef?.evaluateJavascript(
+                        "window.CapitainGlobe&&window.CapitainGlobe.nextDiagnosticStep();",
+                        null
+                    )
+                },
+                shape = RoundedCornerShape(10.dp),
+                color = if (diagLogs.isNotEmpty()) Color(0xCC2A1111) else Color(0xAA020814),
+                border = androidx.compose.foundation.BorderStroke(
+                    0.8.dp,
+                    if (diagLogs.isNotEmpty()) Color(0xFFFF6B6B).copy(alpha = 0.75f) else CYAN_ACCENT.copy(alpha = 0.45f)
+                ),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 10.dp, top = diagTop)
+                    .minimumInteractiveComponentSize()
+                    .testTag("godseye_diag_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.BugReport,
+                        contentDescription = "Diagnóstico WebGL y capas",
+                        tint = if (diagLogs.isNotEmpty()) Color(0xFFFF8A8A) else CYAN_ACCENT,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = if (diagLogs.isNotEmpty()) "Diag $diagStep/7 · ${diagLogs.size} err" else "Diag $diagStep/7",
+                        color = if (diagLogs.isNotEmpty()) Color(0xFFFFB3B3) else CYAN_ACCENT,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            // On-screen JS / WebGL diagnostic panel.
+            if (showDiagPanel || diagLogs.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xE0040810),
+                    border = androidx.compose.foundation.BorderStroke(0.8.dp, CYAN_ACCENT.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(start = 10.dp, top = diagTop + 44.dp, end = 10.dp)
+                        .fillMaxWidth()
+                        .testTag("godseye_diag_panel")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "DIAG: $diagStepLabel",
+                            color = CYAN_ACCENT,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = diagGlInfo,
+                            color = Color(0xFF94A3B8),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 8.5.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    webViewRef?.evaluateJavascript(
+                                        "window.CapitainGlobe&&window.CapitainGlobe.nextDiagnosticStep();",
+                                        null
+                                    )
+                                },
+                                modifier = Modifier.testTag("godseye_diag_next")
+                            ) {
+                                Text("Apagar sig.", fontSize = 10.sp, color = CYAN_ACCENT)
+                            }
+                            TextButton(
+                                onClick = {
+                                    webViewRef?.evaluateJavascript(
+                                        "window.CapitainGlobe&&window.CapitainGlobe.setDiagnosticStep(0);",
+                                        null
+                                    )
+                                },
+                                modifier = Modifier.testTag("godseye_diag_reset")
+                            ) {
+                                Text("Reset", fontSize = 10.sp, color = AMBER_WARN)
+                            }
+                            TextButton(
+                                onClick = {
+                                    diagLogs.clear()
+                                    showDiagPanel = false
+                                },
+                                modifier = Modifier.testTag("godseye_diag_close")
+                            ) {
+                                Text("Cerrar", fontSize = 10.sp, color = Color(0xFFCBD5E1))
+                            }
+                        }
+                        if (diagLogs.isEmpty()) {
+                            Text(
+                                text = "Sin errores de JS/WebGL registrados.",
+                                color = Color(0xFF6EE7B7),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 8.5.sp
+                            )
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(if (diagLogs.size > 3) 96.dp else 56.dp)
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                diagLogs.forEach { line ->
+                                    Text(
+                                        text = line,
+                                        color = if (line.contains("WARN")) AMBER_WARN else Color(0xFFFF8A8A),
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 8.5.sp,
+                                        lineHeight = 11.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

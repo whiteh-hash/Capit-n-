@@ -42,8 +42,8 @@ import kotlin.math.sqrt
  */
 class GodsEyeDataEngine(cacheDir: File? = null) {
     private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
         .build()
 
     private val diskCache = SpatialDiskCache(cacheDir)
@@ -64,11 +64,14 @@ class GodsEyeDataEngine(cacheDir: File? = null) {
     suspend fun fetchLayers(
         region: GeoRegion,
         layers: Set<GodsEyeLayer>,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        onLayerReady: ((LayerStatus, List<GodsEyeEntity>) -> Unit)? = null
     ): FetchBundle = coroutineScope {
         val jobs = layers.map { layer ->
             async(Dispatchers.IO) {
-                fetchSingleLayer(layer, region, forceRefresh)
+                fetchSingleLayer(layer, region, forceRefresh).also { feed ->
+                    onLayerReady?.invoke(feed.status, feed.entities)
+                }
             }
         }
         val results = jobs.awaitAll()

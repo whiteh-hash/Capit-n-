@@ -7,7 +7,7 @@ data class ProsodyBeat(
     val spokenText: String,
     val rateMultiplier: Float = 1.0f,
     val pitchMultiplier: Float = 1.0f,
-    val pauseAfterMs: Long = 120L,
+    val pauseAfterMs: Long = 80L,
     val emotionTag: String = "CALM"
 )
 
@@ -133,7 +133,7 @@ object SpeechProsodyEngine {
                 spokenText = spokenText,
                 rateMultiplier = 0.96f,
                 pitchMultiplier = 0.96f,
-                pauseAfterMs = 170L,
+                pauseAfterMs = 120L,
                 emotionTag = "CONCERNED"
             )
             isQuestion -> ProsodyBeat(
@@ -141,7 +141,7 @@ object SpeechProsodyEngine {
                 spokenText = spokenText,
                 rateMultiplier = 0.99f,
                 pitchMultiplier = 1.045f,
-                pauseAfterMs = 180L,
+                pauseAfterMs = 130L,
                 emotionTag = "CURIOUS"
             )
             hasWitty -> ProsodyBeat(
@@ -149,7 +149,7 @@ object SpeechProsodyEngine {
                 spokenText = spokenText,
                 rateMultiplier = 1.03f,
                 pitchMultiplier = 1.025f,
-                pauseAfterMs = 120L,
+                pauseAfterMs = 80L,
                 emotionTag = "WITTY"
             )
             isExclamation || hasProud -> ProsodyBeat(
@@ -157,7 +157,7 @@ object SpeechProsodyEngine {
                 spokenText = spokenText,
                 rateMultiplier = 1.02f,
                 pitchMultiplier = 1.03f,
-                pauseAfterMs = 130L,
+                pauseAfterMs = 90L,
                 emotionTag = "PROUD"
             )
             else -> ProsodyBeat(
@@ -165,7 +165,7 @@ object SpeechProsodyEngine {
                 spokenText = spokenText,
                 rateMultiplier = 1.0f,
                 pitchMultiplier = 1.0f,
-                pauseAfterMs = 120L,
+                pauseAfterMs = 80L,
                 emotionTag = "CALM"
             )
         }

@@ -75,7 +75,7 @@ object GodsEyeCameraPipeline {
                 } else {
                     listOf(
                         CameraPipelineStep(GodsEyeZoomLevel.CONTEXT, 0L, "Aproximación segura"),
-                        CameraPipelineStep(GodsEyeZoomLevel.DETAIL, 1400L, "Detalle nítido seguro")
+                        CameraPipelineStep(GodsEyeZoomLevel.DETAIL, 900L, "Detalle nítido seguro")
                     )
                 }
             }
@@ -86,7 +86,7 @@ object GodsEyeCameraPipeline {
             return if (isCoverIntro) {
                 listOf(
                     CameraPipelineStep(GodsEyeZoomLevel.GLOBAL, 0L, "Establecer órbita global"),
-                    CameraPipelineStep(GodsEyeZoomLevel.WIDE, 2900L, "Aproximación suave regional")
+                    CameraPipelineStep(GodsEyeZoomLevel.WIDE, 1300L, "Aproximación suave regional")
                 )
             } else {
                 listOf(
@@ -99,10 +99,10 @@ object GodsEyeCameraPipeline {
         if (isCoverIntro) {
             return buildList {
                 add(CameraPipelineStep(GodsEyeZoomLevel.GLOBAL, 0L, "Apertura orbital"))
-                add(CameraPipelineStep(GodsEyeZoomLevel.WIDE, 1700L, "Llegada regional"))
-                add(CameraPipelineStep(GodsEyeZoomLevel.CONTEXT, 2000L, "Foco en ${region.name}"))
+                add(CameraPipelineStep(GodsEyeZoomLevel.WIDE, 950L, "Llegada regional"))
+                add(CameraPipelineStep(GodsEyeZoomLevel.CONTEXT, 1100L, "Foco en ${region.name}"))
                 if (hasDetailCue) {
-                    add(CameraPipelineStep(GodsEyeZoomLevel.DETAIL, 2600L, "Acercamiento de evento"))
+                    add(CameraPipelineStep(GodsEyeZoomLevel.DETAIL, 1300L, "Acercamiento de evento"))
                 }
             }
         }
@@ -112,14 +112,14 @@ object GodsEyeCameraPipeline {
             return buildList {
                 if (!isSameRegion) {
                     add(CameraPipelineStep(GodsEyeZoomLevel.WIDE, 0L, "Aproximación regional"))
-                    add(CameraPipelineStep(GodsEyeZoomLevel.CONTEXT, 1600L, "Contexto de ${region.name}"))
-                    add(CameraPipelineStep(GodsEyeZoomLevel.DETAIL, 2200L, "Detalle seguro del evento"))
+                    add(CameraPipelineStep(GodsEyeZoomLevel.CONTEXT, 900L, "Contexto de ${region.name}"))
+                    add(CameraPipelineStep(GodsEyeZoomLevel.DETAIL, 1150L, "Detalle seguro del evento"))
                 } else {
                     add(CameraPipelineStep(GodsEyeZoomLevel.CONTEXT, 0L, "Contexto de ${region.name}"))
-                    add(CameraPipelineStep(GodsEyeZoomLevel.DETAIL, 1800L, "Detalle seguro del evento"))
+                    add(CameraPipelineStep(GodsEyeZoomLevel.DETAIL, 1000L, "Detalle seguro del evento"))
                 }
                 if (isLongNarration) {
-                    add(CameraPipelineStep(GodsEyeZoomLevel.CONTEXT, 3400L, "Respiro visual al contexto"))
+                    add(CameraPipelineStep(GodsEyeZoomLevel.CONTEXT, 1500L, "Respiro visual al contexto"))
                 }
             }
         }
@@ -129,10 +129,10 @@ object GodsEyeCameraPipeline {
             return buildList {
                 add(CameraPipelineStep(GodsEyeZoomLevel.WIDE, 0L, "Cobertura regional amplia"))
                 if (isLongNarration) {
-                    add(CameraPipelineStep(GodsEyeZoomLevel.CONTEXT, 2800L, "Enfoque en ${region.name}"))
-                    add(CameraPipelineStep(GodsEyeZoomLevel.WIDE, 3600L, "Cierre panorámico"))
+                    add(CameraPipelineStep(GodsEyeZoomLevel.CONTEXT, 1300L, "Enfoque en ${region.name}"))
+                    add(CameraPipelineStep(GodsEyeZoomLevel.WIDE, 1500L, "Cierre panorámico"))
                 } else {
-                    add(CameraPipelineStep(GodsEyeZoomLevel.CONTEXT, 2400L, "Enfoque en ${region.name}"))
+                    add(CameraPipelineStep(GodsEyeZoomLevel.CONTEXT, 1200L, "Enfoque en ${region.name}"))
                 }
             }
         }
@@ -142,13 +142,13 @@ object GodsEyeCameraPipeline {
             buildList {
                 add(CameraPipelineStep(GodsEyeZoomLevel.CONTEXT, 0L, "Contexto estable"))
                 if (isLongNarration) {
-                    add(CameraPipelineStep(GodsEyeZoomLevel.WIDE, 3200L, "Vista de apoyo regional"))
+                    add(CameraPipelineStep(GodsEyeZoomLevel.WIDE, 1400L, "Vista de apoyo regional"))
                 }
             }
         } else {
             listOf(
                 CameraPipelineStep(GodsEyeZoomLevel.WIDE, 0L, "Llegada a ${region.name}"),
-                CameraPipelineStep(GodsEyeZoomLevel.CONTEXT, 1900L, "Encuadre de contexto")
+                CameraPipelineStep(GodsEyeZoomLevel.CONTEXT, 1000L, "Encuadre de contexto")
             )
         }
     }

@@ -56,8 +56,8 @@ class WebScraperEngine(
     private val hostLastRequest = ConcurrentHashMap<String, Long>()
 
     private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(18, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(9, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
@@ -328,8 +328,18 @@ class WebScraperEngine(
     }
 
     private suspend fun enrichMissingImages(query: String, items: List<WebResult>): List<WebResult> {
-        val enriched = coroutineScope {
-            items.mapIndexed { idx, item ->
+        val (enriched, wikiThumb) = coroutineScope {
+            val needAnyImage = items.isNotEmpty() && items.none { it.imageUrl.isNotBlank() }
+            val wikiDef = if (needAnyImage) {
+                async {
+                    withTimeoutOrNull(IMAGE_PROBE_TIMEOUT_MS) {
+                        runCatching { searchWikipedia(query, 2).firstOrNull { it.imageUrl.isNotBlank() }?.imageUrl.orEmpty() }
+                            .getOrDefault("")
+                    }.orEmpty()
+                }
+            } else null
+
+            val itemDefs = items.mapIndexed { idx, item ->
                 if (item.imageUrl.isNotBlank() || idx >= MAX_IMAGE_PROBES) {
                     async { item }
                 } else {
@@ -340,18 +350,18 @@ class WebScraperEngine(
                         if (img.isNotBlank()) item.copy(imageUrl = img) else item
                     }
                 }
-            }.awaitAll()
+            }
+            val resolvedItems = itemDefs.awaitAll()
+            val resolvedWiki = if (resolvedItems.none { it.imageUrl.isNotBlank() }) wikiDef?.await().orEmpty() else {
+                wikiDef?.cancel()
+                ""
+            }
+            resolvedItems to resolvedWiki
         }
-        if (enriched.any { it.imageUrl.isNotBlank() }) return enriched
-        val wikiThumb = withTimeoutOrNull(IMAGE_PROBE_TIMEOUT_MS) {
-            runCatching { searchWikipedia(query, 2).firstOrNull { it.imageUrl.isNotBlank() }?.imageUrl.orEmpty() }
-                .getOrDefault("")
-        }.orEmpty()
-        return if (wikiThumb.isNotBlank() && enriched.isNotEmpty()) {
-            enriched.mapIndexed { idx, item -> if (idx == 0) item.copy(imageUrl = wikiThumb) else item }
-        } else {
-            enriched
+        if (enriched.any { it.imageUrl.isNotBlank() } || wikiThumb.isBlank() || enriched.isEmpty()) {
+            return enriched
         }
+        return enriched.mapIndexed { idx, item -> if (idx == 0) item.copy(imageUrl = wikiThumb) else item }
     }
 
     private suspend fun fetchQuickMetaImage(url: String): String {
@@ -501,10 +511,10 @@ class WebScraperEngine(
         private const val MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024
         private const val MAX_HEAD_BYTES = 180 * 1024
         private const val MAX_IMAGE_PROBES = 4
-        private const val IMAGE_PROBE_TIMEOUT_MS = 3500L
+        private const val IMAGE_PROBE_TIMEOUT_MS = 1800L
         private const val MAX_TEXT_CHARS = 14000
         private const val MIN_SPA_TEXT_CHARS = 240
-        private const val MIN_HOST_INTERVAL_MS = 650L
+        private const val MIN_HOST_INTERVAL_MS = 300L
         private const val SEARCH_CACHE_TTL_MS = 15L * 60L * 1000L
         private const val PAGE_CACHE_TTL_MS = 60L * 60L * 1000L
     }

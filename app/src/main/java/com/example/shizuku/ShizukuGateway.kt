@@ -334,6 +334,6 @@ class ShizukuGateway(private val context: Context) {
 
     companion object {
         private const val REQUEST_CODE_SHIZUKU = 2001
-        private const val BIND_TIMEOUT_MS = 8000L
+        private const val BIND_TIMEOUT_MS = 3000L
     }
 }

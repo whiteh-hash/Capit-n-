@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
@@ -624,7 +625,7 @@ class VoiceEngine(private val context: Context) {
         cancelBeatWatchdog()
         // Generous safety timeout so broken TTS engines never freeze _isSpeaking = true permanently.
         val expectedMs = ((spokenText.length * 95L) / speechRate.coerceAtLeast(0.7f)).toLong()
-        val timeoutMs = (expectedMs + 6_500L).coerceIn(7_000L, 38_000L)
+        val timeoutMs = (expectedMs + 3_500L).coerceIn(4_000L, 28_000L)
         val task = Runnable {
             if (activeSessionId == sessionId && activeUtteranceId == utteranceId && _isSpeaking.value) {
                 OpenJarvisEventBus.emit(
@@ -694,7 +695,16 @@ class VoiceEngine(private val context: Context) {
             }
             kokoroJob?.cancel()
             kokoroJob = engineScope.launch {
-                val res = pre?.await() ?: kokoroClient.synthesize(beat.spokenText, config, rate)
+                val res = if (pre != null) {
+                    pre.await()
+                } else {
+                    withTimeoutOrNull(FIRST_BEAT_KOKORO_TIMEOUT_MS) {
+                        kokoroClient.synthesize(beat.spokenText, config, rate)
+                    } ?: run {
+                        kokoroClient.cancelActive()
+                        KokoroSynthesisResult.Failure("Timeout rápido en primer beat (>4s)")
+                    }
+                }
                 if (mediaSilenceActive || sessionId != activeSessionId) {
                     if (res is KokoroSynthesisResult.Success) runCatching { res.audioFile.delete() }
                     return@launch
@@ -1236,5 +1246,9 @@ class VoiceEngine(private val context: Context) {
             }
         }
         return cleaned
+    }
+
+    companion object {
+        private const val FIRST_BEAT_KOKORO_TIMEOUT_MS = 4_000L
     }
 }

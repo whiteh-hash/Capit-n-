@@ -173,6 +173,7 @@
       var highlightEntity = null;
       var highlightOutlineEntity = null;
       var userLocEntity = null;
+      var localBaseLayer = null;
       var esriLayer = null;
       var ionImageryLayer = null;
       var bordersOverlayLayer = null;
@@ -183,11 +184,50 @@
       var countriesByName = Object.create(null);
       var countriesLoadPromise = null;
       var highlightRequestSeq = 0;
+      var lastHighlightCode = null;
       var appliedToken = null;
       var tokenRequestSeq = 0;
+      var diagStep = 0;
+      var glInfoText = 'WebGL pendiente';
       var shaderEl = document.getElementById('shaderOverlay');
       var fallbackCanvas = document.getElementById('fallbackCanvas');
       var extraAttrEl = document.getElementById('extraAttribution');
+
+      var DIAG_LABELS = [
+        '0/7 Base (WebGL1 · sin OIT · sin atm. suelo)',
+        '1/7 Sin skyAtmosphere',
+        '2/7 Sin edificios OSM',
+        '3/7 Sin fronteras GeoJSON',
+        '4/7 Sin Cesium Ion Sat',
+        '5/7 Sin Esri Sat',
+        '6/7 Sin NE2 local (solo baseColor)',
+        '7/7 Sin entidades'
+      ];
+
+      function requestRenderNow() {
+        if (viewer && !state.usingFallback && viewer.scene && typeof viewer.scene.requestRender === 'function') {
+          try { viewer.scene.requestRender(); } catch (e) {}
+        }
+      }
+
+      function emitGlError(level, message) {
+        notifyBridge('onGlError', {
+          level: String(level || 'ERROR'),
+          message: String(message || '').slice(0, 320)
+        });
+      }
+
+      window.addEventListener('error', function (ev) {
+        var msg = (ev && ev.message ? ev.message : 'JS error') +
+          (ev && ev.filename ? ' (' + ev.filename.split('/').pop() + ':' + (ev.lineno || 0) + ')' : '');
+        emitGlError('ERROR', msg);
+      });
+
+      window.addEventListener('unhandledrejection', function (ev) {
+        var reason = ev && ev.reason;
+        var msg = 'Promise: ' + String((reason && reason.message) || reason || 'rechazada');
+        emitGlError('ERROR', msg);
+      });
 
       function notifyBridge(method, payload) {
         try {
@@ -253,6 +293,59 @@
         }
       }
 
+      function applyDiagState(stepIndex) {
+        var total = DIAG_LABELS.length;
+        var next = Number(stepIndex);
+        if (!Number.isFinite(next)) next = 0;
+        diagStep = ((Math.floor(next) % total) + total) % total;
+
+        var skyOff = diagStep >= 1;
+        var buildingsOff = diagStep >= 2;
+        var bordersOff = diagStep >= 3;
+        var ionOff = diagStep >= 4;
+        var esriOff = diagStep >= 5;
+        var baseOff = diagStep >= 6;
+        var entitiesOff = diagStep >= 7;
+
+        if (viewer && !state.usingFallback) {
+          try {
+            if (viewer.scene && viewer.scene.globe) {
+              viewer.scene.globe.showGroundAtmosphere = false;
+            }
+            if (viewer.scene && viewer.scene.skyAtmosphere) {
+              viewer.scene.skyAtmosphere.show = !skyOff;
+            }
+            if (osmBuildingsTileset) osmBuildingsTileset.show = !buildingsOff;
+            if (bordersOverlayLayer) bordersOverlayLayer.show = !bordersOff;
+            if (ionImageryLayer) ionImageryLayer.show = !ionOff;
+            if (esriLayer) esriLayer.show = !esriOff && !state.imageryActive;
+            if (localBaseLayer) localBaseLayer.show = !baseOff;
+            if (entityCollection) entityCollection.show = !entitiesOff;
+            if (diagStep === 5 && esriLayer) esriLayer.show = false;
+          } catch (e) {
+            emitGlError('ERROR', 'Diag toggle: ' + (e && e.message ? e.message : e));
+          }
+          requestRenderNow();
+        }
+
+        var offList = [];
+        if (skyOff) offList.push('skyAtm');
+        if (buildingsOff) offList.push('OSM');
+        if (bordersOff) offList.push('borders');
+        if (ionOff) offList.push('ionSat');
+        if (esriOff) offList.push('esri');
+        if (baseOff) offList.push('NE2');
+        if (entitiesOff) offList.push('pts');
+
+        notifyBridge('onDiagnosticStatus', {
+          step: diagStep,
+          total: total - 1,
+          label: DIAG_LABELS[diagStep],
+          glInfo: glInfoText,
+          offItems: offList.join(', ')
+        });
+      }
+
       function applyTerrainToken(token) {
         var clean = String(token || '').trim();
         state.ionToken = clean;
@@ -297,6 +390,8 @@
               if (esriLayer) esriLayer.show = false;
               keepBordersOnTop();
               state.imageryActive = true;
+              applyDiagState(diagStep);
+              requestRenderNow();
               emitImageryStatus(state.terrainActive ? 'Ion 3D' : 'Ion Sat', 'ion_imagery', '');
               notifyBridge('onTerrainStatus', {
                 active: state.terrainActive,
@@ -351,6 +446,8 @@
               if (reqSeq !== tokenRequestSeq || !viewer || state.ionToken !== clean) return;
               osmBuildingsTileset = viewer.scene.primitives.add(tileset);
               state.buildingsActive = true;
+              applyDiagState(diagStep);
+              requestRenderNow();
               notifyBridge('onTerrainStatus', {
                 active: state.terrainActive,
                 imagery: state.imageryActive,
@@ -474,8 +571,11 @@
           });
           bordersOverlayLayer = viewer.imageryLayers.addImageryProvider(borderProvider);
           bordersOverlayLayer.alpha = 0.85;
+          bordersOverlayLayer.show = diagStep < 3;
           keepBordersOnTop();
+          requestRenderNow();
         } catch (err) {
+          emitGlError('WARN', 'Borders overlay: ' + (err && err.message ? err.message : err));
           console.warn('Global borders overlay error:', err && err.message ? err.message : err);
         }
       }
@@ -569,11 +669,17 @@
 
       function renderHighlightOnCesium(region) {
         if (!viewer || state.usingFallback || typeof window.Cesium === 'undefined') return;
+        var code = region ? String(region.code || '').toUpperCase().trim() : '';
+        if (code === lastHighlightCode && (highlightDataSource || highlightEntity || !code || NON_COUNTRY_CODES[code])) {
+          return;
+        }
+        lastHighlightCode = code;
         var reqSeq = ++highlightRequestSeq;
         clearHighlightOnCesium();
-        if (!region) return;
-        var code = String(region.code || '').toUpperCase().trim();
-        if (!code || NON_COUNTRY_CODES[code]) return;
+        if (!region || !code || NON_COUNTRY_CODES[code]) {
+          requestRenderNow();
+          return;
+        }
 
         var accent = Cesium.Color.fromCssColorString(region.color || '#5ce1ff');
         loadCountriesGeoJson().then(function () {
@@ -611,12 +717,15 @@
               clearHighlightOnCesium();
               highlightDataSource = ds;
               viewer.dataSources.add(ds);
+              requestRenderNow();
             }).catch(function () {
               if (reqSeq !== highlightRequestSeq || !viewer || state.usingFallback) return;
               renderFallbackPolygonOnCesium(region, accent);
+              requestRenderNow();
             });
           } else {
             renderFallbackPolygonOnCesium(region, accent);
+            requestRenderNow();
           }
         });
       }
@@ -658,6 +767,7 @@
             }
           });
         }
+        requestRenderNow();
       }
 
       function renderUserLocationOnCesium(loc) {
@@ -679,6 +789,7 @@
             disableDepthTestDistance: Number.POSITIVE_INFINITY
           }
         });
+        requestRenderNow();
       }
 
       function flyCameraCesium(lat, lon, altMeters, pitchDeg, durationSec) {
@@ -693,9 +804,10 @@
         var boundingSphere = new Cesium.BoundingSphere(targetCenter, 0);
         viewer.camera.flyToBoundingSphere(boundingSphere, {
           offset: new Cesium.HeadingPitchRange(headingRad, pitchRad, safeRange),
-          duration: safeNum(durationSec, 1.8),
+          duration: safeNum(durationSec, 0.95),
           easingFunction: Cesium.EasingFunction.CUBIC_IN_OUT
         });
+        requestRenderNow();
       }
 
       function initCesium() {
@@ -714,8 +826,10 @@
             credit: new Cesium.Credit('Natural Earth II')
           });
 
+          localBaseLayer = new Cesium.ImageryLayer(localBaseProvider);
+
           viewer = new Cesium.Viewer('cesiumContainer', {
-            baseLayer: new Cesium.ImageryLayer(localBaseProvider),
+            baseLayer: localBaseLayer,
             terrainProvider: new Cesium.EllipsoidTerrainProvider(),
             animation: false,
             baseLayerPicker: false,
@@ -727,10 +841,13 @@
             selectionIndicator: false,
             timeline: false,
             navigationHelpButton: false,
-            shouldAnimate: true,
-            requestRenderMode: false,
+            shouldAnimate: false,
+            requestRenderMode: true,
+            maximumRenderTimeChange: Number.POSITIVE_INFINITY,
+            orderIndependentTranslucency: false,
             useBrowserRecommendedResolution: true,
             contextOptions: {
+              requestWebgl1: true,
               webgl: {
                 alpha: false,
                 antialias: true,
@@ -739,10 +856,41 @@
             }
           });
 
+          // Inspect active WebGL context & listen for context loss on Android GPUs (e.g. Mali/Adreno).
+          try {
+            var canvasEl = viewer.scene.canvas;
+            var gl = viewer.scene.context && viewer.scene.context._gl;
+            if (gl) {
+              var ver = gl.getParameter(gl.VERSION) || 'WebGL?';
+              var renderer = '';
+              var dbg = gl.getExtension('WEBGL_debug_renderer_info');
+              if (dbg) {
+                renderer = gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '';
+              }
+              glInfoText = String(ver) + (renderer ? ' · ' + String(renderer) : '');
+              var glErr = gl.getError();
+              if (glErr && glErr !== gl.NO_ERROR) {
+                emitGlError('ERROR', 'WebGL init error code: 0x' + glErr.toString(16));
+              }
+            }
+            if (canvasEl && typeof canvasEl.addEventListener === 'function') {
+              canvasEl.addEventListener('webglcontextlost', function (ev) {
+                ev.preventDefault();
+                emitGlError('ERROR', 'WebGL context lost');
+              }, false);
+              canvasEl.addEventListener('webglcontextrestored', function () {
+                emitGlError('WARN', 'WebGL context restored');
+                requestRenderNow();
+              }, false);
+            }
+          } catch (glInspectErr) {
+            emitGlError('WARN', 'No se pudo leer WebGL info: ' + (glInspectErr && glInspectErr.message ? glInspectErr.message : glInspectErr));
+          }
+
           // Ensure globe is visibly lit ocean-blue even while high-res tiles stream in.
           viewer.scene.globe.baseColor = Cesium.Color.fromCssColorString('#0e3c6e');
           viewer.scene.globe.enableLighting = false;
-          viewer.scene.globe.showGroundAtmosphere = true;
+          viewer.scene.globe.showGroundAtmosphere = false;
           viewer.scene.globe.depthTestAgainstTerrain = false;
           viewer.scene.globe.maximumScreenSpaceError = 2.0;
           viewer.scene.fog.enabled = false;
@@ -763,6 +911,7 @@
           esriProvider.errorEvent.addEventListener(function (err) {
             esriErrorCount++;
             if (esriErrorCount === 4 && !state.imageryActive) {
+              emitGlError('WARN', 'Esri tiles error: ' + String((err && err.message) || err || 'sin red'));
               console.warn('Esri imagery unavailable, keeping bundled Natural Earth II:', err && err.message ? err.message : err);
               emitImageryStatus('NE2 Local', 'esri_fallback', 'Usando mapa base integrado Natural Earth II');
             }
@@ -771,13 +920,16 @@
 
           // Runtime WebGL fallback guard so a driver crash never leaves a black screen.
           viewer.scene.renderError.addEventListener(function (_scene, error) {
-            console.error('Cesium renderError:', error && error.message ? error.message : error);
-            emitImageryStatus('Fallback 2D', 'webgl_error', String((error && error.message) || error || 'WebGL error'));
+            var emsg = String((error && error.message) || error || 'WebGL error');
+            emitGlError('ERROR', 'Cesium renderError: ' + emsg);
+            console.error('Cesium renderError:', emsg);
+            emitImageryStatus('Fallback 2D', 'webgl_error', emsg);
             startFallbackCanvas();
           });
 
           entityCollection = new Cesium.CustomDataSource('capitain_entities');
           viewer.dataSources.add(entityCollection);
+          applyDiagState(0);
 
           var handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
           handler.setInputAction(function (click) {
@@ -806,7 +958,9 @@
           renderHighlightOnCesium(state.highlight);
           renderUserLocationOnCesium(state.userLocation);
         } catch (err) {
-          console.error('initCesium failed:', err && err.message ? err.message : err);
+          var initMsg = String((err && err.message) || err || 'initCesium failed');
+          emitGlError('ERROR', 'initCesium: ' + initMsg);
+          console.error('initCesium failed:', initMsg);
           startFallbackCanvas();
         }
       }
@@ -999,7 +1153,7 @@
           state.altMeters = clampAlt(altMeters);
           state.pitchDeg = safeNum(pitchDeg, -62);
           if (styleName) applyStyle(String(styleName));
-          flyCameraCesium(state.lat, state.lon, state.altMeters, state.pitchDeg, durationSec || 1.7);
+          flyCameraCesium(state.lat, state.lon, state.altMeters, state.pitchDeg, durationSec || 0.95);
         },
         highlightRegion: function (regionObj) {
           state.highlight = regionObj || null;
@@ -1017,6 +1171,13 @@
         },
         setStyle: function (styleName) {
           applyStyle(String(styleName || 'normal'));
+          requestRenderNow();
+        },
+        setDiagnosticStep: function (stepIndex) {
+          applyDiagState(stepIndex);
+        },
+        nextDiagnosticStep: function () {
+          applyDiagState(diagStep + 1);
         }
       };
 
