@@ -3,6 +3,7 @@ package com.example.godseye
 import android.annotation.SuppressLint
 import android.graphics.Color as AndroidColor
 import android.view.View
+import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -131,11 +132,13 @@ private fun interceptLocalGlobeAsset(
 private class CapitainGlobeJsBridge(
     private val onReady: (String) -> Unit,
     private val onEntityTap: (String) -> Unit,
-    private val onTerrainUpdate: (active: Boolean, buildings: Boolean, reason: String, message: String) -> Unit
+    private val onTerrainUpdate: (active: Boolean, imagery: Boolean, buildings: Boolean, reason: String, message: String) -> Unit,
+    private val onImageryUpdate: (label: String, reason: String, detail: String) -> Unit
 ) {
     @JavascriptInterface
     fun onGlobeReady(payloadJson: String) {
         val engine = runCatching { JSONObject(payloadJson).optString("engine", "cesiumjs") }.getOrDefault("cesiumjs")
+        Log.i("CapitainGlobe", "Globe ready: engine=$engine")
         onReady(engine)
     }
 
@@ -150,11 +153,24 @@ private class CapitainGlobeJsBridge(
         runCatching {
             val obj = JSONObject(payloadJson)
             val active = obj.optBoolean("active", false)
+            val imagery = obj.optBoolean("imagery", false)
             val buildings = obj.optBoolean("buildings", false)
             val reason = obj.optString("reason", "")
             val message = obj.optString("message", "")
-            Log.i("CapitainGlobe", "Terrain status: active=$active buildings=$buildings reason=$reason $message")
-            onTerrainUpdate(active, buildings, reason, message)
+            Log.i("CapitainGlobe", "Terrain status: active=$active imagery=$imagery buildings=$buildings reason=$reason $message")
+            onTerrainUpdate(active, imagery, buildings, reason, message)
+        }
+    }
+
+    @JavascriptInterface
+    fun onImageryStatus(payloadJson: String) {
+        runCatching {
+            val obj = JSONObject(payloadJson)
+            val label = obj.optString("label", "")
+            val reason = obj.optString("reason", "")
+            val detail = obj.optString("detail", "")
+            Log.i("CapitainGlobe", "Imagery status: label=$label reason=$reason $detail")
+            onImageryUpdate(label, reason, detail)
         }
     }
 }
@@ -189,6 +205,7 @@ fun GodsEyeStage16x9(
     var loadProgress by remember { mutableIntStateOf(0) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var terrainError by remember { mutableStateOf<String?>(null) }
+    var imageryStatusLabel by remember { mutableStateOf("") }
     var reloadNonce by remember { mutableIntStateOf(0) }
 
     val entitiesPayload = remember(state.entities, state.activeLayers) {
@@ -342,13 +359,18 @@ fun GodsEyeStage16x9(
                             CapitainGlobeJsBridge(
                                 onReady = { post { globeReady = true } },
                                 onEntityTap = { id -> post { onEntitySelected(id) } },
-                                onTerrainUpdate = { active, _, reason, message ->
+                                onTerrainUpdate = { active, _, _, reason, message ->
                                     post {
                                         terrainError = if (!active && reason == "token_error") {
                                             message.ifBlank { "Token Cesium ion no válido para World Terrain" }
                                         } else {
                                             null
                                         }
+                                    }
+                                },
+                                onImageryUpdate = { label, _, _ ->
+                                    post {
+                                        if (label.isNotBlank()) imageryStatusLabel = label
                                     }
                                 }
                             ),
@@ -358,6 +380,18 @@ fun GodsEyeStage16x9(
                         webChromeClient = object : WebChromeClient() {
                             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                 loadProgress = newProgress
+                            }
+
+                            override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                                if (consoleMessage != null) {
+                                    val msg = "${consoleMessage.message()} (${consoleMessage.sourceId()}:${consoleMessage.lineNumber()})"
+                                    when (consoleMessage.messageLevel()) {
+                                        ConsoleMessage.MessageLevel.ERROR -> Log.e("CapitainGlobeJS", msg)
+                                        ConsoleMessage.MessageLevel.WARNING -> Log.w("CapitainGlobeJS", msg)
+                                        else -> Log.d("CapitainGlobeJS", msg)
+                                    }
+                                }
+                                return true
                             }
                         }
                         webViewClient = object : WebViewClient() {
@@ -379,14 +413,27 @@ fun GodsEyeStage16x9(
                                     u.startsWith("https://www.esri.com/"))
                             }
 
+                            override fun onReceivedHttpError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                errorResponse: WebResourceResponse?
+                            ) {
+                                val url = request?.url?.toString().orEmpty()
+                                val status = errorResponse?.statusCode ?: -1
+                                Log.w("CapitainGlobeHTTP", "HTTP $status for $url")
+                            }
+
                             override fun onReceivedError(
                                 view: WebView?,
                                 request: WebResourceRequest?,
                                 error: WebResourceError?
                             ) {
+                                val url = request?.url?.toString().orEmpty()
+                                val desc = error?.description?.toString().orEmpty()
                                 if (request?.isForMainFrame == true) {
-                                    loadError = error?.description?.toString()
-                                        ?: "No se pudo cargar el globo 3D CesiumJS"
+                                    loadError = desc.ifBlank { "No se pudo cargar el globo 3D CesiumJS" }
+                                } else {
+                                    Log.w("CapitainGlobeNet", "Subresource error ($desc) for $url")
                                 }
                             }
                         }
@@ -410,24 +457,45 @@ fun GodsEyeStage16x9(
                 )
             }
 
-            terrainError?.takeIf { loadError == null }?.let { errMsg ->
+            val badgeTop = if (fullBleed) 48.dp else 44.dp
+            if (terrainError != null && loadError == null) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = Color(0xCC1A1308),
                     border = androidx.compose.foundation.BorderStroke(0.8.dp, AMBER_WARN.copy(alpha = 0.7f)),
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(start = 10.dp, top = 34.dp, end = 10.dp)
+                        .padding(start = 10.dp, top = badgeTop, end = 10.dp)
                         .testTag("godseye_terrain_error_badge")
                 ) {
                     Text(
-                        text = "Relieve 3D no disponible: $errMsg",
+                        text = "Ion 3D no disponible: $terrainError",
                         color = AMBER_WARN,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 9.5.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            } else if (imageryStatusLabel.isNotBlank() && loadError == null) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0x99020814),
+                    border = androidx.compose.foundation.BorderStroke(0.6.dp, CYAN_ACCENT.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(start = 10.dp, top = badgeTop)
+                        .testTag("godseye_layer_status_badge")
+                ) {
+                    Text(
+                        text = imageryStatusLabel,
+                        color = CYAN_ACCENT.copy(alpha = 0.9f),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 8.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                     )
                 }
             }

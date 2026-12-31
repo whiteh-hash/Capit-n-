@@ -165,5 +165,23 @@ class GlobeAndSpatialTest {
         assertTrue(dom.outline.isEmpty())
         assertTrue(usa.outline.isEmpty())
         assertTrue(jpn.outline.isEmpty())
+
+        // 7. Guaranteed offline NaturalEarthII base map, safe WebView decoding, Ion imagery & no black globe
+        val neDir = java.io.File(cesiumDir, "Assets/Textures/NaturalEarthII")
+        assertTrue("NaturalEarthII tile directory must exist", neDir.isDirectory)
+        assertTrue(java.io.File(neDir, "0/0/0.jpg").exists())
+        assertTrue(java.io.File(neDir, "0/1/0.jpg").exists())
+        assertTrue(java.io.File(neDir, "1/2/1.jpg").exists())
+        assertTrue(html.contains("Assets/Textures/NaturalEarthII/{z}/{x}/{reverseY}.jpg"))
+        assertTrue(html.contains("preferImageBitmap: false"))
+        assertTrue(html.contains("createWorldImageryAsync"))
+        assertTrue(html.contains("globe.baseColor"))
+        assertTrue(html.contains("renderError"))
+
+        // 8. Continents never produce giant rectangular bbox trapezoids
+        val eur = GeoCatalog.REGIONS.first { it.code == "EUR" }
+        val lat = GeoCatalog.REGIONS.first { it.code == "LAT" }
+        assertTrue(GodsEyeState(active = true, region = eur).highlightPolygon.isEmpty())
+        assertTrue(GodsEyeState(active = true, region = lat).highlightPolygon.isEmpty())
     }
 }

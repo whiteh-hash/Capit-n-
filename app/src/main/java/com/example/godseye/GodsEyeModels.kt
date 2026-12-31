@@ -135,10 +135,10 @@ data class GodsEyeState(
             return scaled.coerceIn(MIN_SAFE_ALTITUDE_METERS, MAX_SAFE_ALTITUDE_METERS)
         }
 
-    /** Returns closed (lon, lat) polygon ring for highlighting the active news country. */
+    /** Returns closed (lon, lat) polygon ring for highlighting specific countries/cities only. */
     val highlightPolygon: List<Pair<Double, Double>>
         get() {
-            if (region.code == "WORLD") return emptyList()
+            if (region.code in setOf("WORLD", "EUR", "LAT")) return emptyList()
             if (region.outline.size >= 3) return region.outline
             if (region.bbox.size == 4) {
                 val (minLon, minLat, maxLon, maxLat) = region.bbox
