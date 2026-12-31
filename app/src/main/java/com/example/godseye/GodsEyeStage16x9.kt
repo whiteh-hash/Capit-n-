@@ -209,13 +209,15 @@ fun GodsEyeStage16x9(
     }
 
     val highlightPayload = remember(state.region.code, state.region.name, state.highlightPolygon) {
-        val ring = state.highlightPolygon
-        if (ring.size < 3) {
+        if (state.region.code == "WORLD") {
             "null"
         } else {
             val polyArr = JSONArray()
-            ring.forEach { (lon, lat) ->
-                polyArr.put(JSONObject().put("lon", lon).put("lat", lat))
+            val ring = state.highlightPolygon
+            if (ring.size >= 3) {
+                ring.forEach { (lon, lat) ->
+                    polyArr.put(JSONObject().put("lon", lon).put("lat", lat))
+                }
             }
             JSONObject()
                 .put("code", state.region.code)

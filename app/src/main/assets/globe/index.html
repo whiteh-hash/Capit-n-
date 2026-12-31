@@ -138,10 +138,16 @@
 
       var viewer = null;
       var entityCollection = null;
+      var highlightDataSource = null;
       var highlightEntity = null;
       var highlightOutlineEntity = null;
       var userLocEntity = null;
       var osmBuildingsTileset = null;
+      var countriesGeoJson = null;
+      var countriesByCode = Object.create(null);
+      var countriesByName = Object.create(null);
+      var countriesLoadPromise = null;
+      var highlightRequestSeq = 0;
       var appliedToken = null;
       var tokenRequestSeq = 0;
       var shaderEl = document.getElementById('shaderOverlay');
@@ -250,8 +256,76 @@
         }
       }
 
-      function renderHighlightOnCesium(region) {
-        if (!viewer || state.usingFallback || typeof window.Cesium === 'undefined') return;
+      function normalizeGeoName(str) {
+        var s = String(str || '').toLowerCase().trim();
+        if (typeof s.normalize === 'function') {
+          s = s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        }
+        return s.replace(/\s+/g, ' ');
+      }
+
+      function indexCountryFeatures(fc) {
+        countriesByCode = Object.create(null);
+        countriesByName = Object.create(null);
+        if (!fc || !Array.isArray(fc.features)) return;
+        for (var i = 0; i < fc.features.length; i++) {
+          var f = fc.features[i];
+          var p = (f && f.properties) || {};
+          var codes = [p.ISO_A3, p.ISO_A3_EH, p.ADM0_A3];
+          for (var c = 0; c < codes.length; c++) {
+            var code = String(codes[c] || '').toUpperCase().trim();
+            if (code && code !== '-99' && !countriesByCode[code]) {
+              countriesByCode[code] = f;
+            }
+          }
+          var names = [p.NAME_ES, p.NAME, p.ADMIN];
+          for (var n = 0; n < names.length; n++) {
+            var nm = normalizeGeoName(names[n]);
+            if (nm && !countriesByName[nm]) {
+              countriesByName[nm] = f;
+            }
+          }
+        }
+      }
+
+      function loadCountriesGeoJson() {
+        if (countriesGeoJson) return Promise.resolve(countriesGeoJson);
+        if (countriesLoadPromise) return countriesLoadPromise;
+        countriesLoadPromise = fetch('./countries.geojson')
+          .then(function (resp) {
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            return resp.json();
+          })
+          .then(function (fc) {
+            countriesGeoJson = fc;
+            indexCountryFeatures(fc);
+            return fc;
+          })
+          .catch(function () {
+            countriesLoadPromise = null;
+            return null;
+          });
+        return countriesLoadPromise;
+      }
+
+      function findCountryFeature(region) {
+        if (!region || !countriesGeoJson) return null;
+        var code = String(region.code || '').toUpperCase().trim();
+        if (code === 'WORLD' || code === 'EUR' || code === 'LAT') return null;
+        if (code && countriesByCode[code]) return countriesByCode[code];
+        var nm = normalizeGeoName(region.name);
+        if (nm && countriesByName[nm]) return countriesByName[nm];
+        return null;
+      }
+
+      function clearHighlightOnCesium() {
+        if (!viewer) return;
+        if (highlightDataSource) {
+          try {
+            viewer.dataSources.remove(highlightDataSource, true);
+          } catch (e) {}
+          highlightDataSource = null;
+        }
         if (highlightEntity) {
           viewer.entities.remove(highlightEntity);
           highlightEntity = null;
@@ -260,8 +334,10 @@
           viewer.entities.remove(highlightOutlineEntity);
           highlightOutlineEntity = null;
         }
-        if (!region || !Array.isArray(region.polygon) || region.polygon.length < 3) return;
+      }
 
+      function renderFallbackPolygonOnCesium(region, accent) {
+        if (!region || !Array.isArray(region.polygon) || region.polygon.length < 3) return;
         var flat = [];
         for (var i = 0; i < region.polygon.length; i++) {
           var pt = region.polygon[i];
@@ -271,8 +347,6 @@
           flat.push(lon, lat);
         }
         if (flat.length < 6) return;
-
-        var accent = Cesium.Color.fromCssColorString(region.color || '#5ce1ff');
         highlightEntity = viewer.entities.add({
           name: String(region.name || 'Zona destacada'),
           polygon: {
@@ -284,12 +358,67 @@
         highlightOutlineEntity = viewer.entities.add({
           polyline: {
             positions: Cesium.Cartesian3.fromDegreesArray(flat),
-            width: 2.8,
+            width: 2.4,
             clampToGround: true,
             material: new Cesium.PolylineGlowMaterialProperty({
-              glowPower: 0.28,
-              color: accent.withAlpha(0.95)
+              glowPower: 0.25,
+              color: accent.withAlpha(0.9)
             })
+          }
+        });
+      }
+
+      function renderHighlightOnCesium(region) {
+        if (!viewer || state.usingFallback || typeof window.Cesium === 'undefined') return;
+        var reqSeq = ++highlightRequestSeq;
+        clearHighlightOnCesium();
+        if (!region || String(region.code || '').toUpperCase() === 'WORLD') return;
+
+        var accent = Cesium.Color.fromCssColorString(region.color || '#5ce1ff');
+        loadCountriesGeoJson().then(function () {
+          if (reqSeq !== highlightRequestSeq || !viewer || state.usingFallback) return;
+          var feature = findCountryFeature(region);
+          if (feature && typeof Cesium.GeoJsonDataSource !== 'undefined') {
+            var geoFeature = {
+              type: 'FeatureCollection',
+              features: [feature]
+            };
+            Cesium.GeoJsonDataSource.load(geoFeature, {
+              stroke: accent.withAlpha(0.95),
+              strokeWidth: 2.8,
+              fill: accent.withAlpha(0.14),
+              clampToGround: true
+            }).then(function (ds) {
+              if (reqSeq !== highlightRequestSeq || !viewer || state.usingFallback) {
+                return;
+              }
+              var ents = ds.entities.values;
+              for (var i = 0; i < ents.length; i++) {
+                var ent = ents[i];
+                if (ent.polygon) {
+                  ent.polygon.material = accent.withAlpha(0.15);
+                  ent.polygon.outline = false;
+                  ent.polygon.classificationType = Cesium.ClassificationType.TERRAIN;
+                }
+                if (ent.polyline) {
+                  ent.polyline.width = 2.8;
+                  ent.polyline.clampToGround = true;
+                  ent.polyline.material = new Cesium.PolylineGlowMaterialProperty({
+                    glowPower: 0.26,
+                    color: accent.withAlpha(0.96)
+                  });
+                }
+              }
+              clearHighlightOnCesium();
+              highlightDataSource = ds;
+              viewer.dataSources.add(ds);
+            }).catch(function () {
+              if (reqSeq !== highlightRequestSeq || !viewer || state.usingFallback) return;
+              renderFallbackPolygonOnCesium(region, accent);
+            });
+          } else {
+            // Non-country region (e.g. city bbox like SDQ, continent, or custom pin)
+            renderFallbackPolygonOnCesium(region, accent);
           }
         });
       }
@@ -380,7 +509,7 @@
           var imageryProvider = new Cesium.UrlTemplateImageryProvider({
             url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
             maximumLevel: 19,
-            credit: new Cesium.Credit('Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community')
+            credit: new Cesium.Credit('Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community | Borders: Natural Earth')
           });
 
           viewer = new Cesium.Viewer('cesiumContainer', {
@@ -434,6 +563,7 @@
           } else {
             flyCameraCesium(state.lat, state.lon, state.altMeters, state.pitchDeg, 0.0);
           }
+          loadCountriesGeoJson();
           renderEntitiesOnCesium(state.entities);
           renderHighlightOnCesium(state.highlight);
           renderUserLocationOnCesium(state.userLocation);
@@ -514,20 +644,43 @@
             ctx.stroke();
           }
 
-          if (state.highlight && Array.isArray(state.highlight.polygon) && state.highlight.polygon.length >= 3) {
-            ctx.beginPath();
-            var hs = false;
-            for (var k = 0; k < state.highlight.polygon.length; k++) {
-              var hp = project(safeNum(state.highlight.polygon[k].lat, 0), safeNum(state.highlight.polygon[k].lon, 0), cx, cy, r, curLat, curLon);
-              if (hp) { if (!hs) { ctx.moveTo(hp.x, hp.y); hs = true; } else { ctx.lineTo(hp.x, hp.y); } }
+          if (state.highlight) {
+            var feat = findCountryFeature(state.highlight);
+            var ringsToDraw = [];
+            if (feat && feat.geometry) {
+              var g = feat.geometry;
+              if (g.type === 'Polygon' && Array.isArray(g.coordinates) && g.coordinates[0]) {
+                ringsToDraw.push(g.coordinates[0]);
+              } else if (g.type === 'MultiPolygon' && Array.isArray(g.coordinates)) {
+                for (var pIdx = 0; pIdx < g.coordinates.length; pIdx++) {
+                  if (Array.isArray(g.coordinates[pIdx]) && g.coordinates[pIdx][0]) {
+                    ringsToDraw.push(g.coordinates[pIdx][0]);
+                  }
+                }
+              }
+            } else if (Array.isArray(state.highlight.polygon) && state.highlight.polygon.length >= 3) {
+              var fbRing = [];
+              for (var k = 0; k < state.highlight.polygon.length; k++) {
+                fbRing.push([safeNum(state.highlight.polygon[k].lon, 0), safeNum(state.highlight.polygon[k].lat, 0)]);
+              }
+              ringsToDraw.push(fbRing);
             }
-            if (hs) {
-              ctx.closePath();
-              ctx.fillStyle = 'rgba(92, 225, 255, 0.22)';
-              ctx.strokeStyle = '#5ce1ff';
-              ctx.lineWidth = 2.0;
-              ctx.fill();
-              ctx.stroke();
+            ctx.fillStyle = 'rgba(92, 225, 255, 0.22)';
+            ctx.strokeStyle = '#5ce1ff';
+            ctx.lineWidth = 1.8;
+            for (var rIdx = 0; rIdx < ringsToDraw.length; rIdx++) {
+              var ring = ringsToDraw[rIdx];
+              ctx.beginPath();
+              var hs = false;
+              for (var vIdx = 0; vIdx < ring.length; vIdx++) {
+                var hp = project(safeNum(ring[vIdx][1], 0), safeNum(ring[vIdx][0], 0), cx, cy, r, curLat, curLon);
+                if (hp) { if (!hs) { ctx.moveTo(hp.x, hp.y); hs = true; } else { ctx.lineTo(hp.x, hp.y); } }
+              }
+              if (hs) {
+                ctx.closePath();
+                ctx.fill();
+                ctx.stroke();
+              }
             }
           }
 
@@ -555,6 +708,7 @@
         }
 
         state.ready = true;
+        loadCountriesGeoJson();
         notifyBridge('onGlobeReady', { engine: 'offline-canvas', minAltMeters: MIN_ALT_METERS });
         draw();
       }

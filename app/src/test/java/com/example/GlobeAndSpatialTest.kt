@@ -144,5 +144,26 @@ class GlobeAndSpatialTest {
         // 4. Async terrain error handling + optional 3D buildings
         assertTrue(html.contains("createWorldTerrainAsync"))
         assertTrue(html.contains("createOsmBuildingsAsync"))
+
+        // 5. Real Natural Earth GeoJSON borders bundled and wired via GeoJsonDataSource
+        val countriesFile = java.io.File(htmlFile.parentFile, "countries.geojson")
+        assertTrue("countries.geojson must exist in assets/globe/", countriesFile.exists())
+        val geoText = countriesFile.readText()
+        assertTrue(geoText.contains("\"FeatureCollection\""))
+        assertTrue(geoText.contains("\"DOM\""))
+        assertTrue(geoText.contains("\"HTI\""))
+        assertTrue(geoText.contains("\"FRA\""))
+        assertTrue(geoText.contains("\"JPN\""))
+        assertTrue(html.contains("./countries.geojson"))
+        assertTrue(html.contains("GeoJsonDataSource"))
+        assertTrue("Natural Earth attribution must be included", html.contains("Natural Earth"))
+
+        // 6. Country catalog uses Natural Earth GeoJSON instead of hardcoded simplified polygons
+        val dom = GeoCatalog.REGIONS.first { it.code == "DOM" }
+        val usa = GeoCatalog.REGIONS.first { it.code == "USA" }
+        val jpn = GeoCatalog.REGIONS.first { it.code == "JPN" }
+        assertTrue(dom.outline.isEmpty())
+        assertTrue(usa.outline.isEmpty())
+        assertTrue(jpn.outline.isEmpty())
     }
 }

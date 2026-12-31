@@ -201,13 +201,7 @@ object GeoCatalog {
             lon = -98.35,
             zoom = 3.2f,
             bbox = listOf(-125.0, 24.4, -66.9, 49.4),
-            outline = listOf(
-                -124.7 to 48.4, -117.0 to 49.0, -95.0 to 49.0, -83.0 to 45.8,
-                -75.0 to 45.0, -67.0 to 47.0, -70.0 to 41.5, -75.5 to 36.0,
-                -80.2 to 25.1, -82.7 to 27.5, -89.2 to 29.0, -97.1 to 26.0,
-                -106.5 to 31.8, -117.1 to 32.5, -122.4 to 37.8, -124.5 to 43.0,
-                -124.7 to 48.4
-            )
+            outline = emptyList()
         ),
         GeoRegion(
             code = "MEX",
@@ -217,11 +211,7 @@ object GeoCatalog {
             lon = -102.5,
             zoom = 3.8f,
             bbox = listOf(-118.4, 14.5, -86.7, 32.7),
-            outline = listOf(
-                -117.1 to 32.5, -106.5 to 31.8, -97.1 to 26.0, -96.0 to 19.2,
-                -90.5 to 21.0, -86.8 to 21.1, -88.5 to 18.0, -92.2 to 14.5,
-                -105.0 to 19.5, -110.5 to 24.5, -114.8 to 31.5, -117.1 to 32.5
-            )
+            outline = emptyList()
         ),
         GeoRegion(
             code = "HTI",
@@ -231,10 +221,7 @@ object GeoCatalog {
             lon = -72.28,
             zoom = 7.0f,
             bbox = listOf(-74.5, 18.0, -71.6, 20.1),
-            outline = listOf(
-                -74.4 to 18.4, -73.4 to 19.9, -71.7 to 19.9, -71.7 to 18.0,
-                -72.6 to 18.2, -74.4 to 18.4
-            )
+            outline = emptyList()
         ),
         GeoRegion(
             code = "SDQ",
@@ -257,9 +244,7 @@ object GeoCatalog {
             lon = -70.16,
             zoom = 6.8f,
             bbox = listOf(-72.0, 17.5, -68.3, 19.95),
-            outline = listOf(
-                -71.7 to 19.9, -68.3 to 18.7, -68.6 to 18.2, -71.7 to 17.6, -71.7 to 19.9
-            )
+            outline = emptyList()
         ),
         GeoRegion(
             code = "CUB",
@@ -269,10 +254,7 @@ object GeoCatalog {
             lon = -77.78,
             zoom = 5.4f,
             bbox = listOf(-85.0, 19.8, -74.1, 23.3),
-            outline = listOf(
-                -84.9 to 21.9, -82.3 to 23.1, -77.0 to 21.8, -74.2 to 20.2,
-                -77.6 to 19.8, -81.8 to 22.0, -84.9 to 21.9
-            )
+            outline = emptyList()
         ),
         GeoRegion(
             code = "COL",
@@ -282,10 +264,7 @@ object GeoCatalog {
             lon = -74.29,
             zoom = 4.6f,
             bbox = listOf(-79.0, -4.2, -66.8, 12.5),
-            outline = listOf(
-                -77.8 to 8.4, -71.1 to 12.4, -67.0 to 2.0, -69.9 to -4.2,
-                -75.0 to -0.1, -79.0 to 1.4, -77.8 to 8.4
-            )
+            outline = emptyList()
         ),
         GeoRegion(
             code = "VEN",
@@ -295,10 +274,7 @@ object GeoCatalog {
             lon = -66.59,
             zoom = 4.7f,
             bbox = listOf(-73.4, 0.6, -59.8, 12.2),
-            outline = listOf(
-                -72.8 to 11.8, -62.0 to 10.6, -60.0 to 7.8, -61.5 to 4.5,
-                -66.9 to 1.2, -73.0 to 7.0, -72.8 to 11.8
-            )
+            outline = emptyList()
         ),
         GeoRegion(
             code = "PER",
@@ -308,10 +284,7 @@ object GeoCatalog {
             lon = -75.01,
             zoom = 4.3f,
             bbox = listOf(-81.4, -18.4, -68.6, 0.0),
-            outline = listOf(
-                -81.3 to -4.5, -75.0 to -0.1, -69.9 to -4.2, -68.7 to -14.0,
-                -70.5 to -18.3, -76.5 to -14.0, -81.3 to -4.5
-            )
+            outline = emptyList()
         ),
         GeoRegion(
             code = "CHL",
@@ -321,10 +294,7 @@ object GeoCatalog {
             lon = -71.54,
             zoom = 3.6f,
             bbox = listOf(-75.7, -55.9, -66.4, -17.5),
-            outline = listOf(
-                -70.4 to -18.3, -67.0 to -23.0, -70.0 to -33.5, -72.0 to -45.0,
-                -68.0 to -55.0, -74.5 to -52.0, -73.0 to -36.0, -70.4 to -18.3
-            )
+            outline = emptyList()
         ),
         GeoRegion(
             code = "ARG",
@@ -334,10 +304,7 @@ object GeoCatalog {
             lon = -63.62,
             zoom = 3.4f,
             bbox = listOf(-73.6, -55.1, -53.6, -21.8),
-            outline = listOf(
-                -66.5 to -22.0, -54.0 to -26.0, -57.5 to -35.0, -64.0 to -42.0,
-                -67.5 to -55.0, -72.0 to -50.0, -70.0 to -33.5, -66.5 to -22.0
-            )
+            outline = emptyList()
         ),
         GeoRegion(
             code = "BRA",
@@ -347,11 +314,7 @@ object GeoCatalog {
             lon = -51.92,
             zoom = 3.1f,
             bbox = listOf(-73.9, -33.7, -34.8, 5.2),
-            outline = listOf(
-                -60.0 to 5.0, -50.0 to 1.5, -35.0 to -6.0, -38.5 to -13.0,
-                -41.0 to -22.9, -53.5 to -33.5, -58.0 to -25.0, -69.9 to -10.5,
-                -73.0 to -4.0, -60.0 to 5.0
-            )
+            outline = emptyList()
         ),
         GeoRegion(
             code = "CAN",
@@ -361,11 +324,7 @@ object GeoCatalog {
             lon = -106.35,
             zoom = 2.6f,
             bbox = listOf(-141.0, 41.7, -52.6, 75.0),
-            outline = listOf(
-                -141.0 to 69.5, -95.0 to 70.0, -64.0 to 60.0, -53.0 to 47.0,
-                -67.0 to 45.0, -83.0 to 42.5, -95.0 to 49.0, -124.7 to 49.0,
-                -141.0 to 60.0, -141.0 to 69.5
-            )
+            outline = emptyList()
         ),
         GeoRegion(
             code = "ESP",
@@ -375,10 +334,7 @@ object GeoCatalog {
             lon = -3.75,
             zoom = 5.0f,
             bbox = listOf(-9.3, 35.9, 4.3, 43.8),
-            outline = listOf(
-                -9.2 to 43.0, -1.8 to 43.4, 3.2 to 42.4, -0.4 to 38.0,
-                -5.6 to 36.0, -7.4 to 37.2, -9.2 to 43.0
-            )
+            outline = emptyList()
         ),
         GeoRegion(
             code = "FRA",
@@ -388,10 +344,7 @@ object GeoCatalog {
             lon = 2.21,
             zoom = 4.9f,
             bbox = listOf(-5.1, 41.3, 9.6, 51.1),
-            outline = listOf(
-                -4.5 to 48.5, 2.5 to 51.0, 8.2 to 49.0, 7.2 to 43.8,
-                3.0 to 42.5, -1.8 to 43.4, -4.5 to 48.5
-            )
+            outline = emptyList()
         ),
         GeoRegion(
             code = "GBR",
@@ -401,10 +354,7 @@ object GeoCatalog {
             lon = -2.5,
             zoom = 5.1f,
             bbox = listOf(-8.6, 49.9, 1.8, 59.0),
-            outline = listOf(
-                -5.8 to 58.6, -1.8 to 57.5, 1.7 to 52.5, -0.2 to 50.8,
-                -5.5 to 50.1, -4.8 to 54.0, -5.8 to 58.6
-            )
+            outline = emptyList()
         ),
         GeoRegion(
             code = "DEU",
@@ -414,10 +364,7 @@ object GeoCatalog {
             lon = 10.45,
             zoom = 5.0f,
             bbox = listOf(5.8, 47.2, 15.1, 55.1),
-            outline = listOf(
-                8.5 to 54.8, 14.2 to 53.9, 15.0 to 51.0, 12.9 to 47.5,
-                7.6 to 47.6, 6.0 to 50.8, 8.5 to 54.8
-            )
+            outline = emptyList()
         ),
         GeoRegion(
             code = "UKR",
@@ -427,10 +374,7 @@ object GeoCatalog {
             lon = 31.17,
             zoom = 4.6f,
             bbox = listOf(22.1, 44.3, 40.2, 52.4),
-            outline = listOf(
-                23.5 to 51.6, 33.5 to 52.2, 40.1 to 49.5, 36.5 to 45.0,
-                29.5 to 45.3, 22.2 to 48.2, 23.5 to 51.6
-            )
+            outline = emptyList()
         ),
         GeoRegion(
             code = "RUS",
@@ -440,10 +384,7 @@ object GeoCatalog {
             lon = 90.0,
             zoom = 2.0f,
             bbox = listOf(27.0, 41.2, 175.0, 76.0),
-            outline = listOf(
-                30.0 to 69.0, 70.0 to 73.0, 140.0 to 72.0, 172.0 to 66.0,
-                140.0 to 46.0, 95.0 to 50.0, 45.0 to 44.0, 30.0 to 60.0, 30.0 to 69.0
-            )
+            outline = emptyList()
         ),
         GeoRegion(
             code = "CHN",
@@ -453,10 +394,7 @@ object GeoCatalog {
             lon = 104.19,
             zoom = 3.2f,
             bbox = listOf(73.5, 18.2, 134.8, 53.6),
-            outline = listOf(
-                87.0 to 49.0, 121.0 to 53.2, 134.5 to 48.0, 121.5 to 31.2,
-                114.0 to 22.3, 100.0 to 21.5, 79.0 to 34.0, 73.6 to 39.5, 87.0 to 49.0
-            )
+            outline = emptyList()
         ),
         GeoRegion(
             code = "JPN",
@@ -466,10 +404,7 @@ object GeoCatalog {
             lon = 138.25,
             zoom = 4.6f,
             bbox = listOf(129.0, 30.5, 146.0, 45.6),
-            outline = listOf(
-                141.5 to 45.4, 145.5 to 43.3, 141.0 to 38.0, 139.8 to 35.5,
-                130.0 to 31.2, 130.5 to 33.8, 139.8 to 40.5, 141.5 to 45.4
-            )
+            outline = emptyList()
         ),
         GeoRegion(
             code = "IND",
@@ -479,10 +414,7 @@ object GeoCatalog {
             lon = 78.96,
             zoom = 3.8f,
             bbox = listOf(68.1, 6.7, 97.4, 35.5),
-            outline = listOf(
-                74.5 to 34.5, 89.0 to 27.5, 97.0 to 28.0, 88.0 to 21.5,
-                77.5 to 8.1, 72.5 to 21.5, 68.5 to 23.8, 74.5 to 34.5
-            )
+            outline = emptyList()
         ),
         GeoRegion(
             code = "ISR",
@@ -492,9 +424,7 @@ object GeoCatalog {
             lon = 36.0,
             zoom = 5.0f,
             bbox = listOf(29.0, 24.0, 62.0, 38.5),
-            outline = listOf(
-                34.2 to 31.2, 35.6 to 33.3, 35.9 to 32.7, 35.3 to 29.5, 34.2 to 31.2
-            )
+            outline = emptyList()
         ),
         GeoRegion("PRI", "Puerto Rico", listOf("puerto rico", "san juan"), 18.22, -66.59, 7.2f, listOf(-67.3, 17.9, -65.2, 18.6), emptyList()),
         GeoRegion("PAN", "Panamá", listOf("panama", "panamá", "canal de panama"), 8.54, -80.78, 6.2f, listOf(-83.0, 7.2, -77.1, 9.7), emptyList()),
